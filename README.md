@@ -15,11 +15,15 @@ a day, 100 minutes an hour, 100 seconds a minute. Midnight is 0:00, noon is
 Choose a ten-hour analog dial (round, or square on rectangular watches) or a
 digital display that shows the day's progress around the edge of the screen.
 Show the seconds, the normal time and the date always, never, or only when you
-flick your wrist. On color watches, pick an accent color; on Pebble Time 2
-and Round 2, pick a font as well. The date is shown in your watch's language.
+flick your wrist. On the dial, the date and normal time show through the
+hands where they cross, or the hands cover them. On color watches, pick an
+accent color; on Pebble Time 2 and Round 2, pick a font as well. The date is
+shown in your watch's language.
 
 Works on every Pebble, from the original to Pebble Time 2, Round 2 and
 Pebble 2 Duo.
+
+Built with Claude as coding assistant; designed and tested by me.
 
 ## Building & running
 
@@ -33,8 +37,11 @@ pebble install --phone <ip>           # install to a paired phone
 ## Screenshots
 
 `screenshots/<watch>/<face>-<font>.png` has every watch face (digital, analog
-round, analog square) on every watch, in every font the watch offers. They
-also supply the example pictures on the settings page (`src/pkjs/previews.js`).
+round, analog square) on every watch, in every font the watch offers, and
+`screenshots/<watch>/overlap-<0|1>.png` the dial with the hands crossing the
+date and normal time, covering them (0) or with the text showing through (1).
+They also supply the example pictures on the settings page
+(`src/pkjs/previews.js`).
 To make them again after changing the face:
 
 ```sh
@@ -116,5 +123,12 @@ wscript          Build rules — usually no need to edit
 ## Documentation
 
 Full SDK docs, tutorials, and API reference: <https://developer.repebble.com>
+
+## How this was made
+
+I designed this watch face and wrote its specification. The code
+was written by Claude (Anthropic) from my instructions. I reviewed
+every change, tested it in the emulators and on my own watch, and I'm
+responsible for the result.
 
 [//]: # (This file is part of pebble-deciteime, which is a Pebble watch face made by Ewout Klimbie)

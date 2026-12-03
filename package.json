@@ -5,7 +5,7 @@
     ],
     "name": "decimal-time",
     "author": "Quartz Calibrator",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "keywords": [
         "pebble-app"
     ],
@@ -39,7 +39,8 @@
             "Accent",
             "AccentCustom",
             "Font",
-            "Dial"
+            "Dial",
+            "Overlap"
         ],
         "resources": {
             "media": [

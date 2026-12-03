@@ -104,6 +104,9 @@ var swatchGroup = {
 //            in an empty frame
 //   columns: 1, 2 or 3 pictures per row. With 1 they keep their own size, so
 //            a watch screenshot shows pixel for pixel.
+//   size:    'actual' keeps the pictures at their own size with 2 or 3
+//            columns too (they only shrink if the page is too narrow);
+//            the default 'fit' scales them to fill their column
 //   shape:   'round' shows the pictures as circles (round watch screens)
 var imageGroup = {
   name: 'imagegroup',
@@ -112,6 +115,7 @@ var imageGroup = {
     label: '',
     options: [],
     columns: 3,
+    size: 'fit',
     shape: 'rect',
     serializeValueAs: 'string',
     description: ''
@@ -121,7 +125,7 @@ var imageGroup = {
       '{{if label}}' +
         '<span class="label">{{{label}}}</span>' +
       '{{/if}}' +
-      '<div class="image-grid image-cols-{{columns}} image-{{shape}}">' +
+      '<div class="image-grid image-cols-{{columns}} image-size-{{size}} image-{{shape}}">' +
         '{{each options}}' +
           '<label class="image-option">' +
             '<input type="radio" value="{{this.value}}" name="clay-{{clayId}}" />' +
@@ -151,6 +155,10 @@ var imageGroup = {
     '}',
     '.component-images .image-pic { display: block; max-width: 100%; border-radius: 0.25rem; background: #000; }',
     '.component-images .image-cols-2 .image-pic, .component-images .image-cols-3 .image-pic { width: 100%; }',
+    '.component-images .image-size-actual.image-cols-2 { grid-template-columns: repeat(2, minmax(0, max-content)); }',
+    '.component-images .image-size-actual.image-cols-3 { grid-template-columns: repeat(3, minmax(0, max-content)); }',
+    '.component-images .image-size-actual .image-pic { width: auto; }',
+    '.component-images .image-size-actual .image-missing { width: 6rem; }',
     '.component-images .image-round .image-pic { border-radius: 50%; }',
     '.component-images .image-missing { width: 100%; aspect-ratio: 1; }',
     // Same selection ring as the color squares.

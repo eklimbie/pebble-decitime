@@ -7,9 +7,15 @@ the clock (pebble emu-set-time) and saves a screenshot as
 
     screenshots/<platform>/<face>-<font>.png
 
+and for each Overlap choice one of the analog face with the hands crossing
+the date and the normal time, as
+
+    screenshots/<platform>/overlap-<value>.png
+
 Then it writes src/pkjs/previews.js: the example pictures on the settings
-page (the faces in the default font, and a crop of the date and time for each
-font), so run `pebble build` again afterward to include them.
+page (the faces in the default font, a crop of the date and time for each
+font, and the middle of the dial for each Overlap choice), so run
+`pebble build` again afterward to include them.
 
 Run from the project root, after `pebble build`:
 
@@ -48,11 +54,17 @@ FACES = {
 }
 FONTS = {'default': 0, 'gothic': 1, 'roboto': 2}
 
-# The same for every screenshot: everything shown, red accent, hour 0 as "0".
-COMMON = {'Seconds': 2, 'NormalTime': 2, 'Date': 2, 'Accent': 2, 'HourZero': 0}
+# The same for every screenshot: everything shown, red accent, hour 0 as "0",
+# the date and normal time showing through the hands.
+COMMON = {'Seconds': 2, 'NormalTime': 2, 'Date': 2, 'Accent': 2, 'HourZero': 0, 'Overlap': 1}
 
 # Wednesday, May 31, 2023, 17:31 on the host's clock: decimal 7:29:86.
 SHOT_TIME = int(datetime.datetime(2023, 5, 31, 17, 31, 0).timestamp())
+
+# The Overlap choices (values as in config.js) are shown at 22:55, decimal
+# 9:54: the hour hand crosses the date and the minute hand the normal time.
+OVERLAPS = [0, 1]
+OVERLAP_TIME = int(datetime.datetime(2023, 5, 31, 22, 55, 0).timestamp())
 
 # Text colors on color watches: COLOR_MAIN (time) and COLOR_SUB (date).
 TEXT_COLORS = {(255, 255, 255), (170, 170, 170)}
@@ -64,6 +76,11 @@ def faces_for(platform):
 
 def fonts_for(platform):
     return list(FONTS) if platform in LARGE else ['default']
+
+
+def analog_face_for(platform):
+    """The default analog face, as DIAL_DEFAULT on the watch."""
+    return 'analog-round' if platform in ROUND else 'analog-square'
 
 
 def pebble(*args, retries=2):
@@ -94,6 +111,16 @@ def capture(platform, pbw, keys):
             # --no-correction: the palette colors the app draws, not sunlight-shaded ones.
             pebble('screenshot', *emu, '--no-open', '--no-correction', str(path))
             print('  ', path.relative_to(ROOT), flush=True)
+    # The Overlap choices, in the default font and without the second hand, so
+    # only the hour and minute hands cross the text.
+    for value in OVERLAPS:
+        settings = dict(COMMON, **FACES[analog_face_for(platform)], Font=0, Seconds=0, Overlap=value)
+        pebble('send-app-message', *emu, '--int', *('%d=%d' % (keys[k], v) for k, v in settings.items()))
+        pebble('emu-set-time', *emu, str(OVERLAP_TIME))
+        time.sleep(0.5)
+        path = out / ('overlap-%d.png' % value)
+        pebble('screenshot', *emu, '--no-open', '--no-correction', str(path))
+        print('  ', path.relative_to(ROOT), flush=True)
     # Leave the watch face before stopping the emulator: its phone-side JS then
     # shuts down and the emulator saves localStorage (the settings page's
     # values) properly. Stopped while that JS runs, it can leave them
@@ -140,6 +167,23 @@ def text_box(path, round_screen):
     return (max(0, cols[0] - pad), max(0, top - pad), min(w, cols[-1] + pad + 1), min(h, bottom + pad + 1))
 
 
+def dial_middle(size):
+    """The box around the middle of an analog screenshot: the date, the center
+    and the normal time. Same layout as draw_analog() in decimal_time.c for the
+    default font: dial radius r, the text 2/5 r above and below the center."""
+    w, h = size
+    cx, cy = w // 2, h // 2
+    r = min(w, h) // 2 - 2
+    off = r * 2 // 5
+    ink = 14 if r >= 95 else 11  # digit height: Gothic 24 Bold on large dials, Gothic 18 on small
+    # The date ("Wed 31") reaches 26 px from the center in Gothic 24 Bold and
+    # 20 px in Gothic 18 (measured): 8 px to spare on each side, which still
+    # leaves out the numerals beside it (the 9 and 1, the 6 and 4 on round dials).
+    half_w = (26 if r >= 95 else 20) + 8
+    half_h = off + ink // 2 + 6
+    return (cx - half_w, cy - half_h, cx + half_w + 1, cy + half_h + 1)
+
+
 def write_previews(platforms):
     previews = {}
     for platform in platforms:
@@ -151,6 +195,11 @@ def write_previews(platforms):
             shot = d / ('%s-default.png' % face)
             if shot.exists():
                 p[face] = png_data_uri(Image.open(shot))
+        for value in OVERLAPS:
+            shot = d / ('overlap-%d.png' % value)
+            if shot.exists():
+                im = Image.open(shot)
+                p['overlap-%d' % value] = png_data_uri(im.crop(dial_middle(im.size)))
         if platform in LARGE:
             shots = {v: d / ('digital-%s.png' % f) for f, v in FONTS.items()}
             shots = {v: shot for v, shot in shots.items() if shot.exists()}
@@ -173,7 +222,8 @@ def write_previews(platforms):
     PREVIEWS_JS.write_text(
         '// Generated by tools/screenshots.py from screenshots/. Do not edit by hand.\n'
         '// Example pictures for the settings page, per watch platform: each face in\n'
-        '// the default font, and "font-N" (date and time) for each font.\n'
+        '// the default font, "font-N" (date and time) for each font, and "overlap-N"\n'
+        '// (the middle of the dial) for each Overlap choice.\n'
         'module.exports = ' + body + ';\n')
     print('wrote %s (%d KB)' % (PREVIEWS_JS.relative_to(ROOT), PREVIEWS_JS.stat().st_size // 1024))
 

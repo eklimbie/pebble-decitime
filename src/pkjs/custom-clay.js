@@ -1,7 +1,8 @@
 // Runs inside the generated settings page (Clay injects it with toString(),
 // so it must be self-contained and plain ES5).
 // - The "Watch face" picker sets the Style and Dial items, which are hidden.
-// - "First hour of the day" only applies to the digital style.
+// - "First hour of the day" only applies to the digital style, "Hands over
+//   the date and normal time" only to the analog one.
 // - The custom color picker only applies when Accent is "Custom".
 // - "Restore defaults" puts every item back to its defaultValue from config.js
 //   (the page only; the watch changes when Save is pressed).
@@ -27,9 +28,11 @@ module.exports = function (minified) {
     var hourZero = clayConfig.getItemByMessageKey('HourZero');
     var accent = clayConfig.getItemByMessageKey('Accent');          // absent on black & white watches
     var accentCustom = clayConfig.getItemByMessageKey('AccentCustom');
+    var overlap = clayConfig.getItemByMessageKey('Overlap');
 
     function update() {
       setVisible(hourZero, !!style && String(style.get()) === '0');
+      setVisible(overlap, !!style && String(style.get()) === '1');
       setVisible(accentCustom, !!accent && String(accent.get()) === '4');
     }
 

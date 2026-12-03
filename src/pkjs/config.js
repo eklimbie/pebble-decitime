@@ -8,6 +8,8 @@
 //   AccentCustom color picker, used when Accent is custom
 //   Font        0 LECO and Gothic, 1 Bitham and Gothic, 2 Roboto (Time 2 and Round 2)
 //   Dial        0 round, 1 square (rectangular watches, analog style)
+//   Overlap     0 the hands cover the dial's date and normal time,
+//               1 those show through the hands (analog style)
 // The watch accepts integers only, so every radiogroup/swatchgroup/imagegroup/
 // select with a messageKey must keep serializeValueAs: 'integer' (Clay would
 // otherwise send the value as text, and the watch would ignore it).
@@ -169,6 +171,23 @@ module.exports = [
         defaultValue: '2',
         serializeValueAs: 'integer',
         options: SHOW_OPTIONS
+      },
+      {
+        // Analog only (custom-clay.js hides it for the digital face). Each
+        // choice shows the middle of the dial with the hands crossing the date
+        // and the normal time, at the watch's own pixel size.
+        type: 'imagegroup',
+        messageKey: 'Overlap',
+        label: 'Hands over the date and normal time',
+        description: 'Show through: where a hand crosses a letter, the letter is cut out of the hand.',
+        columns: 2,
+        size: 'actual',
+        defaultValue: '1',
+        serializeValueAs: 'integer',
+        options: [
+          { label: 'Show through', value: '1', preview: 'overlap-1' },
+          { label: 'Cover', value: '0', preview: 'overlap-0' }
+        ]
       }
     ]
   },

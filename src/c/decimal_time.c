@@ -22,8 +22,9 @@
  * Everything is configurable from the phone (gear icon in the Pebble app):
  * style, seconds / normal time / date (never, on wrist flick, always),
  * accent color, whether the digital display shows hour 0 as 0 or 10, the
- * dial shape on rectangular watches, and on Pebble Time 2 and Round 2 the
- * font family for all text.
+ * dial shape on rectangular watches, whether the dial's date and normal time
+ * show through the hands or are hidden by them, and on Pebble Time 2 and
+ * Round 2 the font family for all text.
  *
  * Platforms: aplite, basalt, chalk, diorite, emery (Time 2), flint (2 Duo),
  * gabbro (Round 2).
@@ -107,6 +108,10 @@
 // Keep in step with the Dial and Face defaults in src/pkjs/config.js.
 #define DIAL_DEFAULT PBL_IF_ROUND_ELSE(DIAL_ROUND, DIAL_SQUARE)
 
+// Where a hand crosses the date or normal time on the dial:
+#define OVERLAP_NONE     0  // the hand covers the text
+#define OVERLAP_KNOCKOUT 1  // the text shows through: its letters are cut out of the hand
+
 // Pebble Time 2 and Round 2 have the screen space for a choice of fonts (and
 // the LECO 60 font). Other watches keep the default fonts.
 #if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
@@ -122,10 +127,11 @@
 // then ignored instead of being misread. New fields go at the end, so data
 // saved by an older version is a prefix of this struct (see settings_load).
 #define SETTINGS_KEY     1
-#define SETTINGS_VERSION 4
+#define SETTINGS_VERSION 5
 #define SETTINGS_V3_SIZE 8   // version 3 had the first eight fields below
+#define SETTINGS_V4_SIZE 10  // version 4 the first ten
 
-// Every field is one byte (uint8_t), so the struct is exactly 10 bytes with
+// Every field is one byte (uint8_t), so the struct is exactly 11 bytes with
 // no hidden padding, and can be saved and loaded as a single block of bytes.
 typedef struct {
   uint8_t version;
@@ -139,6 +145,8 @@ typedef struct {
   // Added in version 4:
   uint8_t font;           // FONT_*
   uint8_t dial;           // DIAL_*
+  // Added in version 5:
+  uint8_t overlap;        // OVERLAP_*
 } Settings;
 
 static Settings s_settings;
@@ -155,6 +163,7 @@ static void settings_defaults(Settings *s) {
     .hour_zero_ten = 0,
     .font = FONT_DEFAULT,
     .dial = DIAL_DEFAULT,
+    .overlap = OVERLAP_KNOCKOUT,
   };
 }
 
@@ -168,11 +177,11 @@ static void settings_load(void) {
   int n = persist_read_data(SETTINGS_KEY, &stored, sizeof(stored));
   if (n == (int)sizeof(stored) && stored.version == SETTINGS_VERSION) {
     s_settings = stored;
-  } else if (n == SETTINGS_V3_SIZE && stored.version == 3) {
-    // Saved before the font and dial settings existed: keep the eight old ones.
-    // Font and dial keep their defaults, as on the settings page, which never
-    // saved them either.
-    memcpy(&s_settings, &stored, SETTINGS_V3_SIZE);
+  } else if ((n == SETTINGS_V3_SIZE && stored.version == 3) || (n == SETTINGS_V4_SIZE && stored.version == 4)) {
+    // Saved by an older version: keep the settings it had. The ones added
+    // since (font and dial in version 4, overlap in 5) keep their defaults,
+    // as on the settings page, which never saved them either.
+    memcpy(&s_settings, &stored, n);
     s_settings.version = SETTINGS_VERSION;
   }
   if (s_settings.font >= FONT_COUNT) {
@@ -180,6 +189,9 @@ static void settings_load(void) {
   }
   if (s_settings.dial > DIAL_SQUARE) {
     s_settings.dial = DIAL_DEFAULT;
+  }
+  if (s_settings.overlap > OVERLAP_KNOCKOUT) {
+    s_settings.overlap = OVERLAP_KNOCKOUT;
   }
 }
 
@@ -706,12 +718,12 @@ static void square_ring(GPoint c, int x2[10], int y2[10]) {
 }
 #endif
 
-#if LARGE_SCREEN
-
-static int text_width(const char *text, GFont font) {
+static inline int text_width(const char *text, GFont font) {
   return graphics_text_layout_get_content_size(text, font, GRect(0, 0, 400, 100),
                                                GTextOverflowModeFill, GTextAlignmentLeft).w;
 }
+
+#if LARGE_SCREEN
 
 // The widest text that goes above or below the dial center in font f: the
 // date (DIAL_DATE_FORMAT, as "Wed 31") in the watch's language, or the
@@ -800,6 +812,143 @@ static int dial_text_offset(int r, GPoint c, const int x2[10], const int y2[10],
 }
 #endif
 
+// ---------------------------------------------------------------------------
+// Hands crossing the date and normal time
+// ---------------------------------------------------------------------------
+// The hands sweep over the date (above the center) and the normal time
+// (below it). The Overlap setting chooses what that looks like:
+//
+//   OVERLAP_NONE      the hands are drawn over the text and hide it.
+//   OVERLAP_KNOCKOUT  the text shows "through" the hands: where a hand
+//                     crosses a letter, that bit of the letter is cut out of
+//                     the hand in the background color. Everywhere else hand
+//                     and text keep their own colors, like a difference
+//                     blend: two light things overlapping turn dark.
+//
+// The SDK can't draw like that, so the knockout works on the pixels of the
+// frame buffer (the screen image being drawn) directly.
+
+// A line of text above or below the dial center.
+typedef struct {
+  const char *text;  // NULL: not shown
+  int ink_y;         // where its ink starts, as for draw_small
+} DialLine;
+
+// Pixels of the captured frame buffer. On color watches a pixel is a byte, a
+// GColor8 (2 bits each of alpha, red, green and blue). On black & white
+// watches it is a bit, 1 for white, with the leftmost pixel in the lowest bit.
+static uint8_t px_get(const uint8_t *row, int x, bool bw) {
+  return bw ? (row[x >> 3] >> (x & 7)) & 1 : row[x];
+}
+
+static void px_set(uint8_t *row, int x, bool bw, uint8_t v) {
+  if (!bw) {
+    row[x] = v;
+  } else if (v) {
+    row[x >> 3] |= (uint8_t)(1 << (x & 7));
+  } else {
+    row[x >> 3] &= (uint8_t)~(1 << (x & 7));
+  }
+}
+
+// One 2-bit channel of text faded toward the background by cov thirds.
+static uint8_t fade(uint8_t text, uint8_t bg, int cov) {
+  return (uint8_t)((text * (3 - cov) + bg * cov + 1) / 3);
+}
+
+// A letter pixel t with hand pixel h over it. How much of the pixel the hand
+// covers (cov, 0 none .. 3 all) is how far h is from the background: in
+// between on the smoothed edges of a hand. That much of t turns background.
+static uint8_t knock(uint8_t t, uint8_t h, bool bw) {
+  if (bw) {
+    return h ? 0 : 1;  // a letter pixel is white; under a hand it turns black
+  }
+  const GColor8 tc = { .argb = t }, hc = { .argb = h }, bg = COLOR_BG;
+  int cov = iabs(hc.r - bg.r);
+  if (iabs(hc.g - bg.g) > cov) cov = iabs(hc.g - bg.g);
+  if (iabs(hc.b - bg.b) > cov) cov = iabs(hc.b - bg.b);
+  return (uint8_t)(0xC0 | fade(tc.r, bg.r, cov) << 4 | fade(tc.g, bg.g, cov) << 2 | fade(tc.b, bg.b, cov));
+}
+
+// draw_small, knocked out of the hands that are already drawn under it:
+//   1. Save the pixels of a box just around the text (hands and background)
+//      and clear the box.
+//   2. Draw the text on that clean background.
+//   3. Put the saved pixels back: as they were outside the letters, faded to
+//      the background inside them as far as a hand covered them.
+// The box is only as wide as the text, so it never reaches the numerals.
+// Frame buffer and layer coordinates are the same here: the canvas fills the
+// window and a watch face's window is never moved.
+static void draw_knockout_text(GContext *ctx, const char *text, const FontMetrics *f, int x, int w, int ink_y,
+                               GColor color) {
+  const int tw = text_width(text, fonts_get_system_font(f->key));
+  GRect box = GRect(x + w / 2 - tw / 2 - 2, ink_y - f->ink_top, tw + 4, f->line_h + 4);
+  graphics_context_set_text_color(ctx, color);
+
+  GBitmap *fb = graphics_capture_frame_buffer(ctx);
+  uint8_t *saved = fb ? malloc(box.size.w * box.size.h) : NULL;
+  if (!saved) {  // can't knock out: just draw the text over the hands
+    if (fb) {
+      graphics_release_frame_buffer(ctx, fb);
+    }
+    draw_small(ctx, text, f, x, w, ink_y);
+    return;
+  }
+  const bool bw = gbitmap_get_format(fb) == GBitmapFormat1Bit;
+  const uint8_t bg = bw ? 0 : COLOR_BG.argb;
+  const GRect fbb = gbitmap_get_bounds(fb);
+  const int y0 = box.origin.y > 0 ? box.origin.y : 0;
+  const int y1 = box.origin.y + box.size.h < fbb.size.h ? box.origin.y + box.size.h : fbb.size.h;
+
+  for (int y = y0; y < y1; y++) {
+    const GBitmapDataRowInfo row = gbitmap_get_data_row_info(fb, y);
+    const int x0 = box.origin.x > row.min_x ? box.origin.x : row.min_x;
+    const int x1 = box.origin.x + box.size.w - 1 < row.max_x ? box.origin.x + box.size.w - 1 : row.max_x;
+    uint8_t *s = saved + (y - box.origin.y) * box.size.w;  // this row of the box
+    for (int px = x0; px <= x1 && px < fbb.size.w; px++) {
+      s[px - box.origin.x] = px_get(row.data, px, bw);
+      px_set(row.data, px, bw, bg);
+    }
+  }
+  graphics_release_frame_buffer(ctx, fb);
+
+  draw_small(ctx, text, f, x, w, ink_y);
+
+  fb = graphics_capture_frame_buffer(ctx);
+  if (fb) {
+    for (int y = y0; y < y1; y++) {
+      const GBitmapDataRowInfo row = gbitmap_get_data_row_info(fb, y);
+      const int x0 = box.origin.x > row.min_x ? box.origin.x : row.min_x;
+      const int x1 = box.origin.x + box.size.w - 1 < row.max_x ? box.origin.x + box.size.w - 1 : row.max_x;
+      const uint8_t *s = saved + (y - box.origin.y) * box.size.w;
+      for (int px = x0; px <= x1 && px < fbb.size.w; px++) {
+        const uint8_t t = px_get(row.data, px, bw);     // text, or background
+        const uint8_t h = s[px - box.origin.x];         // hand, or background
+        px_set(row.data, px, bw, t == bg ? h : (h == bg ? t : knock(t, h, bw)));
+      }
+    }
+    graphics_release_frame_buffer(ctx, fb);
+  }
+  free(saved);
+}
+
+// The date and normal time, knocked out of the hands or plain. x and w: the
+// box the text is centered in, as for draw_small.
+static void draw_dial_lines(GContext *ctx, const DialLine lines[2], const FontMetrics *f, int x, int w,
+                            bool knockout) {
+  for (int i = 0; i < 2; i++) {
+    if (!lines[i].text) {
+      continue;
+    }
+    if (knockout) {
+      draw_knockout_text(ctx, lines[i].text, f, x, w, lines[i].ink_y, COLOR_SUB);
+    } else {
+      graphics_context_set_text_color(ctx, COLOR_SUB);
+      draw_small(ctx, lines[i].text, f, x, w, lines[i].ink_y);
+    }
+  }
+}
+
 static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *lt, Frame f) {
   // Fit the dial into the visible area (it shrinks for a Timeline Quick View).
   const int size = b.size.w < b.size.h ? b.size.w : b.size.h;
@@ -860,8 +1009,11 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
 
   // Date above the center, normal time below, if there is room
   // (not on the smallest dials, e.g. 144 px wide during a Quick View).
+  // Laid out here; drawn under the hands or through them below (Overlap).
+  const FontMetrics *small = fam->text[xl];
+  DialLine lines[2] = { { NULL, 0 }, { NULL, 0 } };
+  char date[24], normal[8];
   if (r >= 62) {
-    const FontMetrics *small = fam->text[xl];
     const int small_ink = font_ink(small);
 #if LARGE_SCREEN
     // The default layout is unchanged. Other families can be larger, so
@@ -871,17 +1023,17 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
 #else
     const int off = r * 2 / 5;
 #endif
-    graphics_context_set_text_color(ctx, COLOR_SUB);
     if (f.date && off > 0) {
-      char date[24];
       strftime(date, sizeof(date), DIAL_DATE_FORMAT, lt);
-      draw_small(ctx, date, small, c.x - r, 2 * r, c.y - off - small_ink / 2);
+      lines[0] = (DialLine) { date, c.y - off - small_ink / 2 };
     }
     if (f.normal_time && off > 0) {
-      char normal[8];
-      draw_small(ctx, format_normal_time(normal, sizeof(normal), lt), small,
-                 c.x - r, 2 * r, c.y + off - small_ink / 2);
+      lines[1] = (DialLine) { format_normal_time(normal, sizeof(normal), lt), c.y + off - small_ink / 2 };
     }
+  }
+  const bool knockout = s_settings.overlap == OVERLAP_KNOCKOUT;
+  if (!knockout) {
+    draw_dial_lines(ctx, lines, small, c.x - r, 2 * r, false);  // under the hands
   }
 
   // Hands. Same fixed-point trick as the day ring: reduce the fraction so the
@@ -893,6 +1045,9 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
   if (f.seconds) {
     const int32_t second_angle = (int32_t)(d.s * TRIG_MAX_ANGLE / 100);
     draw_hand(ctx, c, second_angle, r - 3, r / 5, xl ? 2 : 1, f.accent);
+  }
+  if (knockout) {
+    draw_dial_lines(ctx, lines, small, c.x - r, 2 * r, true);  // through the hands
   }
 
   // Center cap; its dot takes the accent color while the second hand shows.
@@ -1132,6 +1287,7 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   read_choice(iter, MESSAGE_KEY_Accent, &s_settings.accent, ACCENT_CUSTOM);
   read_choice(iter, MESSAGE_KEY_Font, &s_settings.font, FONT_COUNT - 1);
   read_choice(iter, MESSAGE_KEY_Dial, &s_settings.dial, DIAL_SQUARE);
+  read_choice(iter, MESSAGE_KEY_Overlap, &s_settings.overlap, OVERLAP_KNOCKOUT);
 
   // The color picker sends 0xRRGGBB. GColorFromHEX keeps only the bits the
   // 64-color palette can show, so any number gives a valid, opaque color.
@@ -1185,8 +1341,8 @@ static void init(void) {
   window_stack_push(s_window, true);
 
   // Register the handler before opening, so no message can arrive unhandled.
-  // Buffer sizes in bytes: a full settings message (9 integers) is about
-  // 100 bytes, and the watch never sends anything, so the outbox can stay tiny.
+  // Buffer sizes in bytes: a full settings message (10 integers) is about
+  // 110 bytes, and the watch never sends anything, so the outbox can stay tiny.
   app_message_register_inbox_received(inbox_received);
   app_message_open(256, 64);
 
