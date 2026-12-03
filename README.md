@@ -26,6 +26,7 @@ Pebble 2 Duo.
 ```sh
 pebble build                          # build for all targetPlatforms
 pebble install --emulator emery       # install on the emery emulator
+pebble emu-app-config                 # try the settings page on your laptop
 pebble install --phone <ip>           # install to a paired phone
 ```
 
