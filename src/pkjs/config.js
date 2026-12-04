@@ -10,9 +10,12 @@
 //   Dial        0 round, 1 square (rectangular watches, analog style)
 //   Overlap     0 the hands cover the dial's date and normal time,
 //               1 those show through the hands (analog style)
-//   DayBand     0 off, 1 the edge of the dial is light from sunrise to
-//               sunset (analog style). The watch gets the times themselves
-//               (SunRise, SunSet) from index.js, not from this page.
+//   DayBand     Sunrise and sunset, 0 never, 1 on wrist flick, 2 always: the
+//               times under the normal time (digital style), or the edge of
+//               the dial light from sunrise to sunset (analog style; the dial
+//               only offers 0 and 2, and the watch shows the band for any
+//               value but 0). The watch gets the times themselves (SunRise,
+//               SunSet) from index.js, not from this page.
 // The watch accepts integers only, so every radiogroup/swatchgroup/imagegroup/
 // select with a messageKey must keep serializeValueAs: 'integer' (Clay would
 // otherwise send the value as text, and the watch would ignore it).
@@ -168,20 +171,31 @@ module.exports = [
         options: SHOW_OPTIONS
       },
       {
-        // Analog only (custom-clay.js hides it for the digital face). Each
-        // choice shows a corner of the dial at the end of a summer's day, at
-        // the watch's own pixel size. The times reach the watch from index.js.
-        type: 'imagegroup',
+        // Digital only (custom-clay.js hides it for the analog faces, and
+        // sets it from the DayBandDial pictures below instead).
+        type: 'select',
         messageKey: 'DayBand',
+        label: 'Sunrise and sunset',
+        description: 'In decimal time, under the normal time. The times are those of the first location in the Weather section of the Pebble app.',
+        defaultValue: '0',
+        serializeValueAs: 'integer',
+        options: SHOW_OPTIONS
+      },
+      {
+        // Analog only: the same DayBand setting, as Off or Always
+        // (custom-clay.js keeps the two in step). Each choice shows a corner
+        // of the dial at the end of a summer's day, at the watch's own pixel
+        // size. No messageKey, so nothing of its own is sent to the watch.
+        type: 'imagegroup',
+        id: 'DayBandDial',
         label: 'Sunrise and sunset',
         description: 'The edge of the dial is light from sunrise to sunset. The times are those of the first location in the Weather section of the Pebble app.',
         columns: 2,
         size: 'actual',
         defaultValue: '0',
-        serializeValueAs: 'integer',
         options: [
           { label: 'Off', value: '0', preview: 'dayband-0' },
-          { label: 'Day band', value: '1', preview: 'dayband-1' }
+          { label: 'Day band', value: '2', preview: 'dayband-2' }
         ]
       },
       {
@@ -198,15 +212,15 @@ module.exports = [
         // and the normal time, at the watch's own pixel size.
         type: 'imagegroup',
         messageKey: 'Overlap',
-        label: 'Hands over the date and normal time',
-        description: 'Show through: where a hand crosses a letter, the letter is cut out of the hand.',
+        label: 'Show through hands',
+        description: 'On: where a hand crosses the date or normal time, the letters are cut out of the hand. Off: the hand covers them.',
         columns: 2,
         size: 'actual',
         defaultValue: '1',
         serializeValueAs: 'integer',
         options: [
-          { label: 'Show through', value: '1', preview: 'overlap-1' },
-          { label: 'Cover', value: '0', preview: 'overlap-0' }
+          { label: 'On', value: '1', preview: 'overlap-1' },
+          { label: 'Off', value: '0', preview: 'overlap-0' }
         ]
       }
     ]

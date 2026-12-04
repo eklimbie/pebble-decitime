@@ -70,7 +70,75 @@ instructions an hour against TicToc's 42 M. Seconds: Always stays expensive
 - tests on a real watch show the drawing taking a visible share of the
   battery.
 
+### 2. Sunrise and sunset on the digital display (2026-12-04)
+
+**Status:** Decided
+
+**Context:** The dial could show the day from sunrise to sunset (the day
+band); the digital display had no sunrise or sunset at all. The watch already
+received the times from the phone for the band.
+
+**Decision:**
+
+- A row under the normal time: sunrise on the left, sunset on the right, each
+  an icon and the time in decimal time (2:23 and 8:91 for 05:22 and 21:24),
+  following "First hour of the day" as the main time does.
+- The icon is drawn in code: half a sun with rays on the horizon in the day
+  band's yellow, and an arrow under it in the accent color, up for sunrise
+  and down for sunset. Two sizes: one for Gothic 18 on the smaller watches,
+  one for the larger fonts of Time 2 and Round 2.
+- The row comes first to go when there isn't room, as in a Timeline Quick
+  View; then the date and normal time go as before.
+- One setting for both faces, "Sunrise and sunset" (message key `DayBand`),
+  with the values of the other complications: 0 never, 1 on wrist flick,
+  2 always. The settings page shows it as that menu for the digital display
+  and keeps the two pictures, Off (0) and Day band (2), for the dial. The dial
+  has no "on wrist flick": it shows the band for any value but 0, so a value
+  chosen for the digital display never hides the band the pictures show.
+- The phone fetches the times whenever the setting is not Never.
+
+**Alternatives:**
+
+- *The watch's own icons.* The timeline's sunrise and sunset icons can't be
+  drawn by an app. The fonts have a color sun emoji (U+2600) but no arrows or
+  triangles, and their sunrise emojis (U+1F305, U+1F304) come out garbled, so
+  the emoji would still need a drawn arrow. Tried in a mock-up: it saves
+  little code, and its orange rays clash with the red accent.
+- *Only the next event* (sunset while the sun is up, otherwise sunrise): less
+  clutter, but you can't see both times at once.
+- *Daylight on the progress frame*, without text. See
+  [Daylight on the digital frame](#daylight-on-the-digital-frame).
+- *The times in normal time.* The face is about decimal time, and the dial's
+  band also places them in decimal time.
+- *Keeping the old values* (0 off, 1 on) and adding 2 for on wrist flick, so
+  saved settings keep their meaning. Set aside for values that match the
+  other complications, as the face has no other users to keep in step yet.
+- *A separate setting* for the digital display. One setting is simpler, as
+  only one face shows at a time.
+
+**Consequences:** A day band saved as on (1) by an earlier version now reads
+as "on wrist flick": the dial still shows the band, and the digital display
+shows the times on a wrist flick. Restore defaults on the settings page puts
+it right. The message key keeps its old name, `DayBand`.
+
 ## Future options
+
+### Daylight on the digital frame
+
+**Status:** not built; considered for decision 2 in the
+[Decision log](#decision-log).
+
+The digital display's progress frame (or ring) would show the day the way
+the dial's band does: the part of the frame not yet filled is pastel yellow
+while the sun is up and dark gray at night, so the yellow shrinks as the
+day goes on. A mock-up on Pebble Time 2 read well, alone or with the sun
+row. A thin yellow line inside the frame from sunrise to sunset was tried
+first and read as a second border.
+
+It shows the rest of the day's light at a glance, but not the times
+themselves, and once the sun is up the sunrise is no longer visible: the
+filled part hides it. It could become a choice next to the sun row, or a
+second value of the same setting.
 
 ### Cached dial
 

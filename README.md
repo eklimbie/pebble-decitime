@@ -16,9 +16,10 @@ Choose a ten-hour analog dial (round, or square on rectangular watches) or a
 digital display that shows the day's progress around the edge of the screen.
 Show the seconds, the normal time and the date always, never, or only when you
 flick your wrist. On the dial, the date and normal time show through the
-hands where they cross, or the hands cover them. A day band can light the
-edge of the dial from sunrise to sunset, with the times of the first location
-in the Weather section of the Pebble app. On color watches, pick an accent
+hands where they cross, or the hands cover them. Sunrise and sunset, for the
+first location in the Weather section of the Pebble app, show as a day band
+lighting the edge of the dial, or in decimal time on the digital display:
+always, never, or when you flick your wrist. On color watches, pick an accent
 color; on Pebble Time 2 and Round 2, pick a font as well. The date is shown in
 your watch's language.
 
@@ -42,9 +43,11 @@ pebble install --phone <ip>           # install to a paired phone
 round, analog square) on every watch, in every font the watch offers, and
 `screenshots/<watch>/overlap-<0|1>.png` the dial with the hands crossing the
 date and normal time, covering them (0) or with the text showing through (1),
-and `screenshots/<watch>/dayband-<0|1>.png` the dial on 31 May without (0) and
-with (1) the day band, for Frankfurt's sunrise and sunset. They also supply
-the example pictures on the settings page (`src/pkjs/previews.js`).
+`screenshots/<watch>/dayband-<0|2>.png` the dial on 31 May without (0) and
+with (2) the day band, for Frankfurt's sunrise and sunset, and
+`screenshots/<watch>/sun-<font>.png` the digital display with those sunrise
+and sunset times. They also supply the example pictures on the settings page
+(`src/pkjs/previews.js`).
 To make them again after changing the face:
 
 ```sh
@@ -90,16 +93,22 @@ watch, so other languages keep it clear of the numerals.
 
 ## Sunrise and sunset
 
-The day band's times come from the Pebble app's built-in Weather plugin
-(`weather/location`, Pebble app 2.0 or later): today's sunrise and sunset of
-the first location in its Weather section. `src/pkjs/index.js` subscribes to
-it only while the band is on, as reading it needs the Location permission,
-and sends the times to the watch, which keeps them for when the phone is out
-of reach. Without them the dial simply has no band.
+The times for the day band and the digital display come from the Pebble
+app's built-in Weather plugin (`weather/location`, Pebble app 2.0 or later):
+today's sunrise and sunset of the first location in its Weather section.
+`src/pkjs/index.js` subscribes to it only while Sunrise and sunset is not set
+to Never, as reading it needs the Location permission, and sends the times to
+the watch, which keeps them for when the phone is out of reach. Without them
+the dial simply has no band and the digital display no sunrise and sunset.
 
-The emulator's Weather plugin has no sunrise or sunset. To try the band,
-give it a fixtures file when the emulator starts, as `tools/screenshots.py`
-does:
+The setting is one message key, `DayBand` (named after the day band, which
+came first), with the same values as the seconds, normal time and date:
+0 never, 1 on wrist flick, 2 always. The settings page shows it as a menu for
+the digital display and as two pictures, Off (0) and Day band (2), for the
+dial; the dial shows the band for any value but 0.
+
+The emulator's Weather plugin has no sunrise or sunset. To try them, give it
+a fixtures file when the emulator starts, as `tools/screenshots.py` does:
 
 ```sh
 pebble kill

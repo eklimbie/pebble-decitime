@@ -1,8 +1,10 @@
 // Runs inside the generated settings page (Clay injects it with toString(),
 // so it must be self-contained and plain ES5).
 // - The "Watch face" picker sets the Style and Dial items, which are hidden.
-// - "First hour of the day" only applies to the digital style, "Sunrise and
-//   sunset" and "Hands over the date and normal time" only to the analog one.
+// - "First hour of the day" only applies to the digital style, "Show through
+//   hands" only to the analog one.
+// - "Sunrise and sunset" is one setting (DayBand) shown two ways: a menu for
+//   the digital style, two pictures (Off, Day band) for the analog one.
 // - The custom color picker only applies when Accent is "Custom".
 // - "Restore defaults" puts every item back to its defaultValue from config.js
 //   (the page only; the watch changes when Save is pressed).
@@ -30,11 +32,15 @@ module.exports = function (minified) {
     var accentCustom = clayConfig.getItemByMessageKey('AccentCustom');
     var overlap = clayConfig.getItemByMessageKey('Overlap');
     var dayBand = clayConfig.getItemByMessageKey('DayBand');
+    var dayBandDial = clayConfig.getItemById('DayBandDial');
 
     function update() {
-      setVisible(hourZero, !!style && String(style.get()) === '0');
-      setVisible(overlap, !!style && String(style.get()) === '1');
-      setVisible(dayBand, !!style && String(style.get()) === '1');
+      var digital = !!style && String(style.get()) === '0';
+      var analog = !!style && String(style.get()) === '1';
+      setVisible(hourZero, digital);
+      setVisible(overlap, analog);
+      setVisible(dayBand, digital);
+      setVisible(dayBandDial, analog);
       setVisible(accentCustom, !!accent && String(accent.get()) === '4');
     }
 
@@ -100,6 +106,41 @@ module.exports = function (minified) {
         dial.on('change', syncFace);
       }
       syncFace();
+    }
+
+    // Sunrise and sunset on the dial: the pictures set DayBand, Off to never
+    // and Day band to always (or leave it at "on wrist flick", which the dial
+    // also shows as the band). When DayBand changes some other way (the menu,
+    // the saved settings, Restore defaults) the pictures follow. `syncingSun`
+    // works like `syncing` above.
+    var syncingSun = false;
+
+    function applyDayBandDial() {
+      if (syncingSun) {
+        return;
+      }
+      syncingSun = true;
+      if (String(dayBandDial.get()) === '0') {
+        dayBand.set(0);
+      } else if (String(dayBand.get()) === '0') {
+        dayBand.set(2);
+      }
+      syncingSun = false;
+    }
+
+    function syncDayBandDial() {
+      if (syncingSun) {
+        return;
+      }
+      syncingSun = true;
+      dayBandDial.set(String(dayBand.get()) === '0' ? '0' : '2');
+      syncingSun = false;
+    }
+
+    if (dayBand && dayBandDial) {
+      dayBandDial.on('change', applyDayBandDial);
+      dayBand.on('change', syncDayBandDial);
+      syncDayBandDial();
     }
 
     // item.config is the item's entry from config.js, so config.defaultValue is

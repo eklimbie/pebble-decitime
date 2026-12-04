@@ -15,17 +15,18 @@
  *             watches) square. The hour hand turns once a day, the minute
  *             hand once per decimal hour, the second hand once per decimal
  *             minute.
- *   digital - date, H:MM(:SS) and the ordinary time, with the day's progress
- *             around the edge of the screen in ten sections, one per decimal
- *             hour: a frame on rectangular watches, a ring on round ones.
+ *   digital - date, H:MM(:SS), the ordinary time, and sunrise and sunset in
+ *             decimal time, with the day's progress around the edge of the
+ *             screen in ten sections, one per decimal hour: a frame on
+ *             rectangular watches, a ring on round ones.
  *
  * Everything is configurable from the phone (gear icon in the Pebble app):
- * style, seconds / normal time / date (never, on wrist flick, always),
- * accent color, whether the digital display shows hour 0 as 0 or 10, the
- * dial shape on rectangular watches, whether the dial's date and normal time
- * show through the hands or are hidden by them, a day band along the edge of
- * the dial from sunrise to sunset, and on Pebble Time 2 and Round 2 the font
- * family for all text.
+ * style, seconds / normal time / date / sunrise and sunset (never, on wrist
+ * flick, always), accent color, whether the digital display shows hour 0 as
+ * 0 or 10, the dial shape on rectangular watches, whether the dial's date and
+ * normal time show through the hands or are hidden by them, and on Pebble
+ * Time 2 and Round 2 the font family for all text. On the dial, sunrise and
+ * sunset is a day band along its edge from sunrise to sunset.
  *
  * Platforms: aplite, basalt, chalk, diorite, emery (Time 2), flint (2 Duo),
  * gabbro (Round 2).
@@ -54,13 +55,14 @@
  *   Settings             what the user chose; saved on the watch
  *   Colors
  *   Time math            normal time -> decimal time -> angle on the dial
- *   Sunrise and sunset   sent by the phone, for the day band
+ *   Sunrise and sunset   sent by the phone, for the day band and the digital face
  *   Visibility           never / on wrist flick / always
  *   Fonts                which built-in font for what, and its measurements
  *   State                the window, the layer and the timer
  *   Drawing helpers      text, and the digital face's progress frame or ring
  *   Analog dial          ticks, numerals, where the date fits
  *   Day band             the light band from sunrise to sunset
+ *   Sun row              sunrise and sunset on the digital face
  *   Hands crossing the date and normal time (the "knockout")
  *   Drawing a frame      draw_analog, draw_digital, canvas_update_proc
  *   Timing               when to wake up and redraw
@@ -193,9 +195,6 @@ static void format_time(char *buf, size_t size, const char *format, const struct
 #define OVERLAP_NONE     0  // the hand covers the text
 #define OVERLAP_KNOCKOUT 1  // the text shows through: its letters are cut out of the hand
 
-#define DAY_BAND_OFF 0
-#define DAY_BAND_ON  1  // the edge of the dial is light from sunrise to sunset
-
 // Pebble Time 2 and Round 2 have the screen space for a choice of fonts (and
 // the LECO 60 font). Other watches keep the default fonts.
 #if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
@@ -233,7 +232,7 @@ typedef struct {
   // Added in version 5:
   uint8_t overlap;        // OVERLAP_*
   // Added in version 6:
-  uint8_t day_band;       // DAY_BAND_*
+  uint8_t day_band;       // SHOW_*: sunrise and sunset (see sun_visible)
 } Settings;
 
 static Settings s_settings;
@@ -251,7 +250,7 @@ static void settings_defaults(Settings *s) {
     .font = FONT_DEFAULT,
     .dial = DIAL_DEFAULT,
     .overlap = OVERLAP_KNOCKOUT,
-    .day_band = DAY_BAND_OFF,
+    .day_band = SHOW_NEVER,
   };
 }
 
@@ -287,8 +286,8 @@ static void settings_load(void) {
   if (s_settings.overlap > OVERLAP_KNOCKOUT) {
     s_settings.overlap = OVERLAP_KNOCKOUT;
   }
-  if (s_settings.day_band > DAY_BAND_ON) {
-    s_settings.day_band = DAY_BAND_OFF;
+  if (s_settings.day_band > SHOW_ALWAYS) {
+    s_settings.day_band = SHOW_NEVER;
   }
 }
 
@@ -389,14 +388,14 @@ static int32_t ds_angle(uint32_t ds) {
 }
 
 // ---------------------------------------------------------------------------
-// Sunrise and sunset (for the day band)
+// Sunrise and sunset (the day band and the digital face's sun row)
 // ---------------------------------------------------------------------------
-// While the day band is on, the phone sends today's sunrise and sunset for
-// the first location in the Weather section of the Pebble app (see
-// src/pkjs/index.js), as Unix times: seconds since 1970 in UTC. They are
-// saved, so the band shows as soon as the face starts, and stays about right
-// for a day or two without the phone: the sun's times move only a few
-// minutes a day.
+// Unless the Sunrise and sunset setting is Never, the phone sends today's
+// sunrise and sunset for the first location in the Weather section of the
+// Pebble app (see src/pkjs/index.js), as Unix times: seconds since 1970 in
+// UTC. They are saved, so they show as soon as the face starts, and stay
+// about right for a day or two without the phone: the sun's times move only
+// a few minutes a day.
 
 #define SUN_KEY 2  // saved under this key, next to the settings
 
@@ -444,9 +443,18 @@ static bool is_visible(uint8_t mode) {
   return mode == SHOW_ALWAYS || (mode == SHOW_ON_FLICK && flick_active());
 }
 
+// Sunrise and sunset: the times on the digital face follow the setting like
+// the date does. On the dial, the settings page only offers Off and Day band
+// (Always), so there anything but Never shows the band, also "On wrist flick"
+// chosen for the digital face.
+static bool sun_visible(void) {
+  return s_settings.style == STYLE_ANALOG ? s_settings.day_band != SHOW_NEVER : is_visible(s_settings.day_band);
+}
+
 static bool uses_flick(void) {
   return s_settings.seconds == SHOW_ON_FLICK || s_settings.normal_time == SHOW_ON_FLICK ||
-         s_settings.date == SHOW_ON_FLICK;
+         s_settings.date == SHOW_ON_FLICK ||
+         (s_settings.style == STYLE_DIGITAL && s_settings.day_band == SHOW_ON_FLICK);
 }
 
 // ---------------------------------------------------------------------------
@@ -775,9 +783,15 @@ typedef struct {
   bool seconds;
   bool normal_time;
   bool date;
-  bool day_band;  // on, and sunrise and sunset known
+  bool sun;  // sunrise and sunset (day band or sun row): shown, and known
   GColor accent;
 } Frame;
+
+// The hour as the digital display shows it: 0 or, with "10" chosen for the
+// first hour of the day, 10.
+static int display_hour(int h) {
+  return (s_settings.hour_zero_ten && h == 0) ? 10 : h;
+}
 
 // ---------------------------------------------------------------------------
 // Analog dial
@@ -1084,6 +1098,101 @@ static void fill_day_band(GContext *ctx, const DayBand *day, GPoint c, int outer
 }
 
 // ---------------------------------------------------------------------------
+// Sun row: sunrise and sunset on the digital face
+// ---------------------------------------------------------------------------
+// A row under the normal time: sunrise on the left and sunset on the right,
+// each an icon and the time in decimal time. The watch has no sunrise or
+// sunset icons an app can draw (the timeline's are for pins only), and its
+// fonts have a sun (the emoji U+2600) but no arrows, so the icon is drawn
+// here: half a sun with rays on the horizon, in the day band's yellow, and
+// an arrow under it in the accent color, up for sunrise and down for sunset.
+
+// An icon's measurements, in pixels.
+typedef struct {
+  uint8_t w;                // width, and the length of the horizon
+  uint8_t sun_r;            // radius of the sun
+  uint8_t ray_in, ray_out;  // where the rays start and end, from the sun's center
+  uint8_t arrow_w, arrow_h;
+} SunIcon;
+
+// [0] next to Gothic 18 on the smaller watches, [1] next to the 21–24 px
+// fonts of Time 2 and Round 2.
+static const SunIcon SUN_ICONS[2] = {
+  { 15, 3, 5, 7, 7, 4 },
+  { 21, 5, 7, 10, 9, 5 },
+};
+
+// From the tops of the rays to the tip of the arrow, which is 2 px under
+// the horizon.
+static int sun_icon_h(const SunIcon *ic) {
+  return ic->ray_out + 2 + ic->arrow_h;
+}
+
+// The icon with its left edge at x and the tops of its rays at y.
+static void draw_sun_icon(GContext *ctx, const SunIcon *ic, int x, int y, bool rise, GColor accent) {
+  const int horizon = y + ic->ray_out;
+  const GPoint c = GPoint(x + ic->w / 2, horizon);  // the sun's center, on the horizon
+
+  // A whole sun, with its lower half painted over again.
+  graphics_context_set_fill_color(ctx, COLOR_DAY);
+  graphics_fill_circle(ctx, c, ic->sun_r);
+  graphics_context_set_fill_color(ctx, COLOR_BG);
+  graphics_fill_rect(ctx, GRect(x, horizon, ic->w, ic->sun_r + 1), 0, GCornerNone);
+
+  // Five rays fanning over the top, 38 degrees apart.
+  graphics_context_set_stroke_color(ctx, COLOR_DAY);
+  graphics_context_set_stroke_width(ctx, 1);
+  for (int k = -2; k <= 2; k++) {
+    const int32_t a = DEG_TO_TRIGANGLE(38 * k);
+    graphics_draw_line(ctx, polar(c, a, ic->ray_in), polar(c, a, ic->ray_out));
+  }
+  graphics_context_set_stroke_color(ctx, COLOR_SUB);
+  graphics_draw_line(ctx, GPoint(x, horizon), GPoint(x + ic->w - 1, horizon));
+
+  // The arrow: a triangle under the horizon, its tip up or down. Like the
+  // square day band, its GPath only points at the points on the stack.
+  const int left = c.x - ic->arrow_w / 2, right = left + ic->arrow_w - 1;
+  const int top = horizon + 2, bottom = top + ic->arrow_h - 1;
+  const int base_y = rise ? bottom : top;
+  GPoint points[3] = { GPoint(left, base_y), GPoint(right, base_y), GPoint(c.x, rise ? top : bottom) };
+  GPath path = { .num_points = 3, .points = points, .rotation = 0, .offset = GPointZero };
+  graphics_context_set_fill_color(ctx, accent);
+  gpath_draw_filled(ctx, &path);
+}
+
+// Height of the sun row with text in font f: the icon reaches below the digits.
+static int sun_row_h(const SunIcon *ic, const FontMetrics *f) {
+  return imax(font_ink(f), sun_icon_h(ic));
+}
+
+// The row centered on cx, with the tops of the icons and of the digits' ink
+// at y: sunrise, a space of `between` px, sunset.
+static void draw_sun_row(GContext *ctx, const SunIcon *ic, const FontMetrics *f, int cx, int y, int between,
+                         GColor accent) {
+  GFont font = fonts_get_system_font(f->key);
+  const int32_t times[2] = { s_sun.rise, s_sun.set };
+  char text[2][8];  // longest is "10:99" = 5 characters + '\0'
+  int text_w[2];
+  int total = between;
+  for (int i = 0; i < 2; i++) {
+    const uint32_t ds = sun_ds(times[i]);
+    snprintf(text[i], sizeof(text[i]), "%d:%02d", display_hour((int)(ds / 10000u)), (int)((ds / 100u) % 100u));
+    text_w[i] = text_width(text[i], font);
+    total += ic->w + 4 + text_w[i];
+  }
+  int x = cx - total / 2;
+  graphics_context_set_text_color(ctx, COLOR_SUB);
+  for (int i = 0; i < 2; i++) {
+    draw_sun_icon(ctx, ic, x, y, i == 0, accent);
+    x += ic->w + 4;
+    // A few pixels to spare, so the text never wraps.
+    graphics_draw_text(ctx, text[i], font, GRect(x, y - f->ink_top, text_w[i] + 4, f->line_h + 4),
+                       GTextOverflowModeFill, GTextAlignmentLeft, NULL);
+    x += text_w[i] + between;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Hands crossing the date and normal time
 // ---------------------------------------------------------------------------
 // The hands sweep over the date (above the center) and the normal time
@@ -1268,7 +1377,7 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
   // The day band goes under the ticks, from the dial's edge (2 px past the
   // ticks) inward over the minute ticks and all but the inner 3 px of the
   // hour marks.
-  const DayBand day = day_band(f.day_band);
+  const DayBand day = day_band(f.sun);
   if (day.on) {
     fill_day_band(ctx, &day, c, r + 2, mark_outer(0, r, hour_w) - hour_len + 3);
   }
@@ -1380,7 +1489,7 @@ static void draw_digital(GContext *ctx, GRect full, GRect b, DecimalTime d, cons
   const FontMetrics *small = fam->text[xl];
   const int small_ink = font_ink(small);
   const bool ten = s_settings.hour_zero_ten;
-  const int hour = (ten && d.h == 0) ? 10 : d.h;
+  const int hour = display_hour(d.h);
 
   // The day's progress around the edge; the text keeps clear of it. The
   // frame and ring are drawn on the full screen: a Quick View simply covers
@@ -1404,11 +1513,21 @@ static void draw_digital(GContext *ctx, GRect full, GRect b, DecimalTime d, cons
   const int big_ink = font_ink(big);
   const int gap = xl ? 12 : 8;
 
-  // Stack: date / decimal time / normal time, centered vertically.
+  // Stack: date / decimal time / normal time / sun row, centered vertically,
+  // with twice the gap above the sun row so it reads as a row of its own.
   // First add up the height of what will be shown, then draw top to bottom.
-  bool show_date = f.date, show_normal = f.normal_time;
+  const SunIcon *icon = &SUN_ICONS[xl];
+  const int sun_h = sun_row_h(icon, small);
+  bool show_date = f.date, show_normal = f.normal_time, show_sun = f.sun;
   int block = big_ink + (show_date ? small_ink + gap : 0) + (show_normal ? gap + small_ink : 0);
-  if (block > b.size.h - 2 * edge) {  // not enough room (Quick View): decimal time only
+  // Not enough room (Quick View): first leave out the sun row, then the date
+  // and normal time.
+  if (show_sun && block + 2 * gap + sun_h <= b.size.h - 2 * edge) {
+    block += 2 * gap + sun_h;
+  } else {
+    show_sun = false;
+  }
+  if (block > b.size.h - 2 * edge) {
     show_date = show_normal = false;
     block = big_ink;
   }
@@ -1438,6 +1557,11 @@ static void draw_digital(GContext *ctx, GRect full, GRect b, DecimalTime d, cons
     char normal[8];
     graphics_context_set_text_color(ctx, COLOR_SUB);
     draw_small(ctx, format_normal_time(normal, sizeof(normal), lt), small, b.origin.x, b.size.w, y);
+    y += small_ink;
+  }
+
+  if (show_sun) {
+    draw_sun_row(ctx, icon, small, cx, y + 2 * gap, xl ? 28 : 16, f.accent);
   }
 }
 
@@ -1454,7 +1578,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
     .seconds = is_visible(s_settings.seconds),
     .normal_time = is_visible(s_settings.normal_time),
     .date = is_visible(s_settings.date),
-    .day_band = s_settings.day_band == DAY_BAND_ON && sun_known(),
+    .sun = sun_visible() && sun_known(),
     .accent = accent_color(),
   };
 
@@ -1554,8 +1678,9 @@ static void unobstructed_change(AnimationProgress progress, void *context) {
 // Messages from the phone: settings (Clay config page), sunrise and sunset
 // ---------------------------------------------------------------------------
 // When you press Save on the settings page, the phone sends one message with
-// every setting. While the day band is on, it also sends sunrise and sunset
-// (src/pkjs/index.js), and when its JavaScript starts it says so (JsReady).
+// every setting. Unless Sunrise and sunset is Never, it also sends sunrise and
+// sunset (src/pkjs/index.js), and when its JavaScript starts it says so
+// (JsReady).
 // Each value arrives as a Tuple: a key, a type tag, a length in bytes and the
 // value itself.
 //
@@ -1597,10 +1722,11 @@ static bool read_choice(DictionaryIterator *iter, uint32_t key, uint8_t *dst, in
   return false;
 }
 
-// Tell the phone whether the day band is on: src/pkjs/index.js then fetches
-// sunrise and sunset, or stops. Sent when the phone's JavaScript says it has
-// started (JsReady; a message from the watch before then can be lost) and
-// when the setting changes.
+// Tell the phone the Sunrise and sunset setting (the message key is still
+// named after the day band, which came first): unless it is Never,
+// src/pkjs/index.js fetches sunrise and sunset, otherwise it stops. Sent when
+// the phone's JavaScript says it has started (JsReady; a message from the
+// watch before then can be lost) and when the setting changes.
 static void send_day_band(void) {
   DictionaryIterator *out;
   if (app_message_outbox_begin(&out) == APP_MSG_OK) {
@@ -1645,7 +1771,7 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   settings |= read_choice(iter, MESSAGE_KEY_Font, &s_settings.font, FONT_COUNT - 1);
   settings |= read_choice(iter, MESSAGE_KEY_Dial, &s_settings.dial, DIAL_SQUARE);
   settings |= read_choice(iter, MESSAGE_KEY_Overlap, &s_settings.overlap, OVERLAP_KNOCKOUT);
-  settings |= read_choice(iter, MESSAGE_KEY_DayBand, &s_settings.day_band, DAY_BAND_ON);
+  settings |= read_choice(iter, MESSAGE_KEY_DayBand, &s_settings.day_band, SHOW_ALWAYS);
 
   // The color picker sends 0xRRGGBB. GColorFromHEX keeps only the bits the
   // 64-color palette can show, so any number gives a valid, opaque color.
@@ -1708,8 +1834,8 @@ static void init(void) {
 
   // Register the handler before opening, so no message can arrive unhandled.
   // Buffer sizes in bytes: a full settings message (11 integers) is about
-  // 120 bytes, and the watch only ever sends the day band setting (one small
-  // integer), so the outbox can stay tiny.
+  // 120 bytes, and the watch only ever sends the Sunrise and sunset setting
+  // (one small integer), so the outbox can stay tiny.
   app_message_register_inbox_received(inbox_received);
   app_message_open(256, 64);
 
