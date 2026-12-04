@@ -251,13 +251,14 @@ Pebble.addEventListener('ready', function () {
   if (unsent) {
     sendSettings(unsent);
   }
-  setDayBand(loadDayBand());
   // Ask the watch whether the band is on (it answers with DayBand). A watch
   // face's messages to the phone are lost until this JavaScript runs, so the
-  // asking has to start here.
+  // asking has to start here. It goes before setDayBand(), so a failing
+  // plugin subscription can't stop it.
   Pebble.sendAppMessage({ JsReady: 1 }, function () {}, function (err) {
     console.log('Decimal Time: could not ask the watch about the day band: ' + JSON.stringify(err));
   });
+  setDayBand(loadDayBand());
 });
 
 Pebble.addEventListener('webviewclosed', function (e) {

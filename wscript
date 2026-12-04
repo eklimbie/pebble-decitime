@@ -1,6 +1,7 @@
 #
 # Build rules for the Pebble SDK's build tool (waf). `pebble build` runs this.
-# It is the SDK's standard project wscript; there is normally nothing to change.
+# It is the SDK's standard project wscript, plus one change in configure() that
+# turns off an expected linker warning; there is normally nothing to change.
 #
 # For every platform in package.json's targetPlatforms it compiles src/c/ into
 # an app binary, then bundles all binaries plus the phone-side JavaScript in
@@ -24,6 +25,18 @@ def configure(ctx):
     Universal configuration: add your change prior to calling ctx.load('pebble_sdk').
     """
     ctx.load('pebble_sdk')
+
+    # The watch loads an app into RAM and runs it from there, so the SDK's
+    # linker script puts code and data in one block that is readable,
+    # writable and executable. Linkers from binutils 2.39 on (the toolchains
+    # with GCC 12 and later) warn about that on every build ("has a LOAD
+    # segment with RWX permissions"). It is expected for every Pebble app, so
+    # the warning is turned off, where the linker knows the option, to keep
+    # real warnings easy to spot.
+    for platform in ctx.env.TARGET_PLATFORMS:
+        env = ctx.all_envs[platform]
+        if int(env.CC_VERSION[0]) >= 12:
+            env.append_value('LINKFLAGS', ['-Wl,--no-warn-rwx-segments'])
 
 
 def build(ctx):

@@ -47,6 +47,26 @@
  *   is out of date"; the system then calls canvas_update_proc(), which
  *   redraws the whole face from scratch using the current time and settings.
  *
+ * Map of this file, top to bottom. In C a function must be declared before
+ * it is used, so the small building blocks come first and main() comes last;
+ * reading from the bottom up follows the program from the outside in.
+ *   Small helpers        iabs, imin, imax, div_round, format_time
+ *   Settings             what the user chose; saved on the watch
+ *   Colors
+ *   Time math            normal time -> decimal time -> angle on the dial
+ *   Sunrise and sunset   sent by the phone, for the day band
+ *   Visibility           never / on wrist flick / always
+ *   Fonts                which built-in font for what, and its measurements
+ *   State                the window, the layer and the timer
+ *   Drawing helpers      text, and the digital face's progress frame or ring
+ *   Analog dial          ticks, numerals, where the date fits
+ *   Day band             the light band from sunrise to sunset
+ *   Hands crossing the date and normal time (the "knockout")
+ *   Drawing a frame      draw_analog, draw_digital, canvas_update_proc
+ *   Timing               when to wake up and redraw
+ *   Messages             settings and sun times from the phone
+ *   App lifecycle        init, deinit, main
+ *
  * C features you will see:
  *   #include <pebble.h>   pulls in the declarations of the Pebble SDK.
  *   #define NAME value    a constant (or small macro); the compiler pastes
@@ -55,28 +75,88 @@
  *                         is not even compiled into this model's app.
  *   static                on a function or global variable: private to this
  *                         file. Static globals live as long as the app runs
- *                         and start out as zero.
+ *                         and start out as zero. On a variable inside a
+ *                         function: it keeps its value from one call to the
+ *                         next, like a global only that function can see
+ *                         (see dial_text_width).
+ *   const                 read-only: set once, never changed. The compiler
+ *                         then stops us if we change it by mistake.
  *   uint8_t, int32_t      integers with an exact size (8-bit unsigned,
  *                         32-bit signed). Memory on a watch is small, so the
- *                         size is chosen on purpose.
+ *                         size is chosen on purpose. An integer that grows
+ *                         past its size silently wraps around ("overflow"),
+ *                         so the comments say why each sum stays in range.
  *   123u                  the `u` makes the number unsigned, so the math
  *                         stays in unsigned 32-bit integers.
+ *   (int32_t)x            a cast: x converted to another type.
+ *   a ? b : c             "if a then b, else c" inside an expression.
+ *   a += b, a |= b        short for a = a + b and a = a | b.
+ *   & | ~ << >>           bit operations, for pixels and colors packed into
+ *                         bytes; see px_get().
  *   typedef struct {...}  a named bundle of fields, like a record.
  *   T *p                  p is a pointer: the address of a T, not a copy.
  *                         p->field reads a field through the pointer, &x
  *                         takes the address of x, *p is the thing p points to.
  *   (Type) { .a = 1 }     builds a struct value with named fields on the spot.
+ *   int a[10]             an array: ten ints in a row, a[0] to a[9]. C does
+ *                         not check the index, so the code must make sure it
+ *                         stays in range. As a function parameter an array
+ *                         is passed as a pointer to the caller's array, not
+ *                         copied, so the function can fill it in.
  *   char buf[8]           a fixed-size text buffer. Text in C ends with a
  *                         hidden '\0' byte, so it holds 7 characters at most.
- *                         We always pass sizeof(buf) to snprintf/strftime so
- *                         they can never write past the end (a classic C
- *                         security bug, the "buffer overflow").
+ *                         We always pass sizeof(buf) (its size in bytes) to
+ *                         snprintf/strftime so they can never write past the
+ *                         end (a classic C security bug, the "buffer
+ *                         overflow").
+ *   malloc() / free()     borrow memory while the app runs, and give it back;
+ *                         see draw_knockout_text(). Everything else here is
+ *                         either a global or lives on the stack: the memory
+ *                         a function's local variables use, freed
+ *                         automatically when the function returns.
  *
  * No floating point: the watch CPU has no hardware for it, so everything is
- * whole-number (integer) math. Integer division rounds down: 7 / 2 == 3.
+ * whole-number (integer) math. Integer division drops the fraction:
+ * 7 / 2 == 3, and -7 / 2 == -3.
  */
 
 #include <pebble.h>
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+// `inline` lets the compiler paste a small function's body where it is
+// called, and keeps it from warning about one that some watch models never
+// call.
+
+static inline int iabs(int v) {
+  return v < 0 ? -v : v;
+}
+
+static inline int imin(int a, int b) {
+  return a < b ? a : b;
+}
+
+static inline int imax(int a, int b) {
+  return a > b ? a : b;
+}
+
+// n / d rounded to the nearest whole number, for d > 0 and either sign of n.
+// (Plain n / d just drops the fraction.)
+static int div_round(int n, int d) {
+  return n >= 0 ? (n + d / 2) / d : -((-n + d / 2) / d);
+}
+
+// strftime() writes a date or time as text in a format such as "%a %d"
+// ("Wed 31"), in the watch's language. If the text doesn't fit in buf it
+// returns 0, and buf may be left without its closing '\0': drawing it would
+// then read past the end of buf. In that case buf becomes empty text, so
+// nothing is drawn. (Day and month names are longer in some languages.)
+static void format_time(char *buf, size_t size, const char *format, const struct tm *t) {
+  if (strftime(buf, size, format, t) == 0) {
+    buf[0] = '\0';
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -190,9 +270,14 @@ static void settings_load(void) {
     // Saved by an older version: keep the settings it had. The ones added
     // since (font and dial in version 4, overlap in 5, day band in 6) keep
     // their defaults, as on the settings page, which never saved them either.
-    memcpy(&s_settings, &stored, n);
+    memcpy(&s_settings, &stored, n);  // copy the first n bytes
     s_settings.version = SETTINGS_VERSION;
   }
+  // Saved data could be damaged. font must be checked: it is used as an
+  // array index, and reading past the end of an array is a memory bug.
+  // Every other setting is only compared with ==, where an odd value just
+  // means "none of these"; the newer ones are put back to their defaults
+  // anyway, so the face looks as the settings page says.
   if (s_settings.font >= FONT_COUNT) {
     s_settings.font = FONT_DEFAULT;  // would index past FAMILIES
   }
@@ -249,7 +334,6 @@ static GColor accent_color(void) {
 // A day has 86,400,000 ms and 100,000 decimal seconds, so one decimal second
 // is exactly 864 ms. Working in whole milliseconds keeps every step exact.
 
-#define MS_PER_DAY        86400000u
 #define MS_PER_DEC_SECOND 864u     // 86,400,000 ms / 100,000
 #define MS_PER_DEC_MINUTE 86400u   // 100 decimal seconds
 
@@ -260,8 +344,16 @@ typedef struct {
   int s;        // 0 .. 99
 } DecimalTime;
 
-// Milliseconds since local midnight. If out_tm is not NULL, the broken-down
-// local time (hour, minute, weekday, ...) is copied into *out_tm as well.
+// Seconds since midnight of a broken-down time (struct tm: hour, minute,
+// weekday, ... as separate fields), 0 .. 86,399. tm_sec can be 60 during a
+// leap second; 23:59:60 counts as 23:59:59 so the result stays in the day.
+static uint32_t secs_of_day(const struct tm *t) {
+  const uint32_t secs = (uint32_t)t->tm_hour * 3600u + (uint32_t)t->tm_min * 60u + (uint32_t)t->tm_sec;
+  return secs < 86400u ? secs : 86399u;
+}
+
+// Milliseconds since local midnight, 0 .. 86,399,999. If out_tm is not
+// NULL, the broken-down local time is copied into *out_tm as well.
 static uint32_t local_ms_of_day(struct tm *out_tm) {
   time_t t;
   uint16_t ms;
@@ -269,13 +361,11 @@ static uint32_t local_ms_of_day(struct tm *out_tm) {
   // localtime() applies the watch's time zone. It returns a pointer to one
   // shared struct that the next call overwrites, so we copy it out. On Pebble
   // it never returns NULL.
-  struct tm *lt = localtime(&t);
+  const struct tm *lt = localtime(&t);
   if (out_tm) {
     *out_tm = *lt;
   }
-  uint32_t secs = (uint32_t)lt->tm_hour * 3600u + (uint32_t)lt->tm_min * 60u + (uint32_t)lt->tm_sec;
-  uint32_t total = secs * 1000u + ms;
-  return total < MS_PER_DAY ? total : MS_PER_DAY - 1;  // guard against tm_sec == 60 (leap second)
+  return secs_of_day(lt) * 1000u + ms;
 }
 
 // Split "decimal seconds since midnight" into H:MM:SS with / (divide) and
@@ -287,6 +377,15 @@ static DecimalTime to_decimal(uint32_t ms_of_day) {
   d.m = (int)((d.ds / 100u) % 100u);
   d.s = (int)(d.ds % 100u);
   return d;
+}
+
+// Angles on the dial are fixed-point: TRIG_MAX_ANGLE (65,536) is a full
+// turn, 0 is straight up, and they go clockwise. This is where the hour hand
+// points at ds decimal seconds since midnight: ds / 100,000 of a turn. The
+// fraction 65,536 / 100,000 reduces to 4096 / 6250, which keeps ds * 4096
+// (at most ~410 million) inside 32 bits.
+static int32_t ds_angle(uint32_t ds) {
+  return (int32_t)(ds * 4096u / 6250u);
 }
 
 // ---------------------------------------------------------------------------
@@ -324,12 +423,7 @@ static bool sun_known(void) {
 // 86,400 s = 100,000 decimal seconds, and 100,000 / 86,400 reduces to 125 / 108.
 static uint32_t sun_ds(int32_t unix_time) {
   const time_t t = unix_time;
-  const struct tm *lt = localtime(&t);
-  uint32_t secs = (uint32_t)lt->tm_hour * 3600u + (uint32_t)lt->tm_min * 60u + (uint32_t)lt->tm_sec;
-  if (secs > 86399u) {
-    secs = 86399u;  // tm_sec == 60 (leap second)
-  }
-  return secs * 125u / 108u;
+  return secs_of_day(localtime(&t)) * 125u / 108u;  // at most ~10.8 million before dividing
 }
 
 // ---------------------------------------------------------------------------
@@ -338,8 +432,12 @@ static uint32_t sun_ds(int32_t unix_time) {
 
 static time_t s_flick_until;  // wall-clock second when the flick window ends
 
+// The second test matters when the watch's clock is set back while the
+// window is open: without it the window would stay open, and the face keep
+// redrawing every decimal second, until the clock caught up again.
 static bool flick_active(void) {
-  return time(NULL) < s_flick_until;
+  const time_t now = time(NULL);
+  return now < s_flick_until && s_flick_until - now <= FLICK_DURATION_S;
 }
 
 static bool is_visible(uint8_t mode) {
@@ -586,8 +684,9 @@ static void fill_frame_span(GContext *ctx, GRect o, int t, int from, int to) {
   const int len[5] = { right - cx, o.size.h - t, o.size.w - t, o.size.h - 2 * t, cx - left };
   int start = 0;  // where the current run starts along the frame
   for (int i = 0; i < 5; i++) {
-    const int a = from > start ? from - start : 0;               // the part of this run to fill
-    const int z = to - start < len[i] ? to - start : len[i];
+    // The part of this run to fill: from a to z, measured from its start.
+    const int a = imax(from - start, 0);
+    const int z = imin(to - start, len[i]);
     if (z > a) {
       GRect r;
       switch (i) {
@@ -630,20 +729,18 @@ static void draw_day_frame(GContext *ctx, GRect bounds, uint32_t ds, int t, GCol
 #endif
     if (done > from) {
       graphics_context_set_fill_color(ctx, accent);
-      fill_frame_span(ctx, o, t, from, done < to ? done : to);
+      fill_frame_span(ctx, o, t, from, imin(done, to));
     }
   }
 }
 
 #else
-// Round screens: the same idea as a ring around the edge, midnight at the top.
-// Angles are fixed-point: TRIG_MAX_ANGLE (65,536) is one full turn.
+// Round screens: the same idea as a ring around the edge, midnight at the
+// top, filled as far as the hour hand would point (ds_angle).
 static void draw_day_ring(GContext *ctx, GRect bounds, uint32_t ds, uint16_t thickness, GColor accent) {
-  GRect r = grect_inset(bounds, GEdgeInsets(2));
-  // ds / 100,000 of a turn. 65,536 / 100,000 reduces to 4096 / 6250, which
-  // keeps ds * 4096 (at most ~410 million) inside 32 bits.
-  int32_t end = (int32_t)(ds * 4096u / 6250u);
-  GColor track = gcolor_equal(accent, COLOR_TRACK) ? GColorLightGray : COLOR_TRACK;
+  const GRect r = grect_inset(bounds, GEdgeInsets(2));
+  const int32_t end = ds_angle(ds);
+  const GColor track = gcolor_equal(accent, COLOR_TRACK) ? GColorLightGray : COLOR_TRACK;
 
   graphics_context_set_fill_color(ctx, track);
   graphics_fill_radial(ctx, r, GOvalScaleModeFitCircle, thickness, 0, TRIG_MAX_ANGLE);
@@ -667,8 +764,8 @@ static void draw_day_ring(GContext *ctx, GRect bounds, uint32_t ds, uint16_t thi
 
 // Ordinary time as "22:39" or "10:39"; returns a pointer into buf.
 static const char *format_normal_time(char *buf, size_t size, const struct tm *lt) {
-  const bool h24 = clock_is_24h_style();
-  strftime(buf, size, h24 ? "%H:%M" : "%I:%M", lt);
+  const bool h24 = clock_is_24h_style();  // the watch's 12h / 24h setting
+  format_time(buf, size, h24 ? "%H:%M" : "%I:%M", lt);
   // 12-hour "09:41" -> "9:41": skip the first character by returning buf + 1.
   return (!h24 && buf[0] == '0') ? buf + 1 : buf;
 }
@@ -713,11 +810,6 @@ static const char DIAL_LABELS[10][3] = { "10", "1", "2", "3", "4", "5", "6", "7"
 // The date on the dial, "Wed 31", in the watch's language (see init).
 #define DIAL_DATE_FORMAT "%a %d"
 
-// `inline`: no "unused function" warning on the watches that never call it.
-static inline int iabs(int v) {
-  return v < 0 ? -v : v;
-}
-
 #if !defined(PBL_ROUND)
 // Square dial. Along the ray at `angle`, the edge of a square with half-side
 // `half` is half / max(|sin|, |cos|) away from the center: `half` straight up,
@@ -730,11 +822,6 @@ static int square_reach(int32_t angle, int half) {
 }
 
 #endif
-
-// n / d rounded to the nearest whole number, for d > 0 and either sign of n.
-static int div_round(int n, int d) {
-  return n >= 0 ? (n + d / 2) / d : -((-n + d / 2) / d);
-}
 
 // Distance from the dial center to the outer end of the mark at `angle`: the
 // dial's edge. On the square dial (the same half-side r) that edge is
@@ -755,7 +842,8 @@ static int mark_outer(int32_t angle, int r, int width) {
 // numeral goes where the line from the center through its hour mark meets
 // the ring: 9 and 1 in the row of the 10, 4 and 6 in the row of the 5, and
 // 2, 3, 7 and 8 in columns as far from the center as the 10.
-// x2, y2: ink centers on the screen, in half pixels.
+// x2, y2: ink centers on the screen, in half pixels. The arrays are the
+// caller's (see "int a[10]" at the top), so this moves the numerals in place.
 static void square_ring(GPoint c, int x2[10], int y2[10]) {
   const int up = 2 * c.y - y2[0];    // center to the row of the 10
   const int down = y2[5] - 2 * c.y;  // center to the row of the 5
@@ -774,7 +862,8 @@ static void square_ring(GPoint c, int x2[10], int y2[10]) {
 }
 #endif
 
-static inline int text_width(const char *text, GFont font) {
+// Width in pixels of text drawn in font, on one line.
+static int text_width(const char *text, GFont font) {
   return graphics_text_layout_get_content_size(text, font, GRect(0, 0, 400, 100),
                                                GTextOverflowModeFill, GTextAlignmentLeft).w;
 }
@@ -790,6 +879,8 @@ static inline int text_width(const char *text, GFont font) {
 // dial uses at most two text fonts at a time (normal size and the size for a
 // Timeline Quick View), so two are remembered.
 static int dial_text_width(const FontMetrics *f) {
+  // The remembered fonts and widths. `static`: they keep their values from
+  // one call to the next (and start out as NULL and 0).
   static const FontMetrics *s_font[2];
   static int s_width[2];
   static int s_next;  // which entry to replace next
@@ -801,24 +892,25 @@ static int dial_text_width(const FontMetrics *f) {
 
   GFont font = fonts_get_system_font(f->key);
   char text[24];
+  // A made-up date: strftime only reads the fields the format asks for.
   struct tm t = { .tm_mday = 1 };
   int widest = -1, wday = 0, mday = 1, digit = 0;
   for (int i = 0; i < 7; i++) {
     t.tm_wday = i;
-    strftime(text, sizeof(text), "%a", &t);
+    format_time(text, sizeof(text), "%a", &t);
     const int w = text_width(text, font);
     if (w > widest) { widest = w; wday = i; }
   }
   widest = -1;
   for (int i = 1; i <= 31; i++) {
     t.tm_mday = i;
-    strftime(text, sizeof(text), "%d", &t);
+    format_time(text, sizeof(text), "%d", &t);
     const int w = text_width(text, font);
     if (w > widest) { widest = w; mday = i; }
   }
   t.tm_wday = wday;
   t.tm_mday = mday;
-  strftime(text, sizeof(text), DIAL_DATE_FORMAT, &t);
+  format_time(text, sizeof(text), DIAL_DATE_FORMAT, &t);
   const int date_w = text_width(text, font);
 
   widest = -1;
@@ -831,10 +923,10 @@ static int dial_text_width(const FontMetrics *f) {
   const char normal[6] = { d, d, ':', d, d, '\0' };
   const int normal_w = text_width(normal, font);
 
+  const int width = imax(date_w, normal_w);
   s_font[s_next] = f;
-  s_width[s_next] = date_w > normal_w ? date_w : normal_w;
-  const int width = s_width[s_next];
-  s_next = 1 - s_next;
+  s_width[s_next] = width;
+  s_next = 1 - s_next;  // 0 -> 1 -> 0 ...: replace the older entry next time
   return width;
 }
 
@@ -879,13 +971,6 @@ static int dial_text_offset(int r, GPoint c, const int x2[10], const int y2[10],
 #define COLOR_DAY          PBL_IF_COLOR_ELSE(GColorPastelYellow, GColorWhite)
 #define COLOR_DAY_TICK     PBL_IF_COLOR_ELSE(GColorLightGray, GColorBlack)  // minute ticks on the band
 #define COLOR_DAY_TICK_SUB GColorBlack                                       // every fifth one
-
-// The angle on the dial of decimal seconds since midnight, as the hour hand
-// points then: ds / 100,000 of a turn. 65,536 / 100,000 reduces to
-// 4096 / 6250, which keeps ds * 4096 (at most ~410 million) inside 32 bits.
-static int32_t ds_angle(uint32_t ds) {
-  return (int32_t)(ds * 4096u / 6250u);
-}
 
 // The day on the dial, in decimal seconds: from `rise`, `span` long clockwise.
 typedef struct {
@@ -944,6 +1029,9 @@ static void fill_day_square(GContext *ctx, GPoint c, int outer, int inner, int32
   }
   const int32_t a1 = (a0 + span) % TRIG_MAX_ANGLE;
 
+  // The polygon's corners in drawing order. `points[n++] = p` stores p at
+  // index n, then adds 1 to n. 1 + 4 + 2 + 4 + 1 = 12 points at most, so
+  // the array is never written past its end.
   GPoint points[12];
   int n = 0;
   points[n++] = square_point(c, a0, outer);
@@ -959,7 +1047,9 @@ static void fill_day_square(GContext *ctx, GPoint c, int outer, int inner, int32
   }
   points[n++] = square_point(c, a0, inner);
 
-  // A GPath only points at its points, so it can live on the stack here.
+  // A GPath is a polygon the SDK can fill. It only points at our points
+  // array, so it can live on the stack too, instead of being created with
+  // gpath_create() (which allocates memory) and destroyed every frame.
   GPath path = { .num_points = (uint32_t)n, .points = points, .rotation = 0, .offset = GPointZero };
   gpath_draw_filled(ctx, &path);
 }
@@ -971,8 +1061,8 @@ static void fill_day_square(GContext *ctx, GPoint c, int outer, int inner, int32
 static void fill_day_round(GContext *ctx, GPoint c, int outer, int inner, int32_t a0, int32_t span) {
   const GRect rect = GRect(c.x - outer, c.y - outer, 2 * outer, 2 * outer);
   const uint16_t thickness = (uint16_t)(outer - inner);
-  const int32_t a1 = a0 + span;
-  graphics_fill_radial(ctx, rect, GOvalScaleModeFitCircle, thickness, a0, a1 < TRIG_MAX_ANGLE ? a1 : TRIG_MAX_ANGLE);
+  const int32_t a1 = a0 + span;  // may be past a full turn
+  graphics_fill_radial(ctx, rect, GOvalScaleModeFitCircle, thickness, a0, imin(a1, TRIG_MAX_ANGLE));
   if (a1 > TRIG_MAX_ANGLE) {
     graphics_fill_radial(ctx, rect, GOvalScaleModeFitCircle, thickness, 0, a1 - TRIG_MAX_ANGLE);
   }
@@ -1018,6 +1108,15 @@ typedef struct {
 // Pixels of the captured frame buffer. On color watches a pixel is a byte, a
 // GColor8 (2 bits each of alpha, red, green and blue). On black & white
 // watches it is a bit, 1 for white, with the leftmost pixel in the lowest bit.
+// row points at the first byte of one row of pixels.
+//
+// The bit operations, for pixel x of a black & white row:
+//   x >> 3           x / 8: the byte that holds the pixel (8 pixels a byte)
+//   x & 7            x % 8: which bit of that byte
+//   1 << (x & 7)     a byte with only that bit set (a "mask")
+//   b >> n & 1       bit n of b, as 0 or 1
+//   b |= mask        set that bit to 1;  b &= ~mask  clear it to 0
+//                    (~ flips every bit of the mask)
 static uint8_t px_get(const uint8_t *row, int x, bool bw) {
   return bw ? (row[x >> 3] >> (x & 7)) & 1 : row[x];
 }
@@ -1044,10 +1143,11 @@ static uint8_t knock(uint8_t t, uint8_t h, bool bw) {
   if (bw) {
     return h ? 0 : 1;  // a letter pixel is white; under a hand it turns black
   }
+  // .r, .g and .b are the 2-bit channels (0..3) of the color byte.
   const GColor8 tc = { .argb = t }, hc = { .argb = h }, bg = COLOR_BG;
-  int cov = iabs(hc.r - bg.r);
-  if (iabs(hc.g - bg.g) > cov) cov = iabs(hc.g - bg.g);
-  if (iabs(hc.b - bg.b) > cov) cov = iabs(hc.b - bg.b);
+  const int cov = imax(iabs(hc.r - bg.r), imax(iabs(hc.g - bg.g), iabs(hc.b - bg.b)));
+  // Pack the faded channels back into one byte: alpha 3 (opaque, 0xC0 is
+  // binary 11000000), then red, green and blue, two bits each.
   return (uint8_t)(0xC0 | fade(tc.r, bg.r, cov) << 4 | fade(tc.g, bg.g, cov) << 2 | fade(tc.b, bg.b, cov));
 }
 
@@ -1060,13 +1160,23 @@ static uint8_t knock(uint8_t t, uint8_t h, bool bw) {
 // The box is only as wide as the text, so it never reaches the numerals.
 // Frame buffer and layer coordinates are the same here: the canvas fills the
 // window and a watch face's window is never moved.
+//
+// Memory safety: `saved` holds one byte per pixel of the box, row after row,
+// so pixel (px, y) is saved[(y - box top) * box width + (px - box left)].
+// Both loops only visit pixels that are inside the box and inside the
+// screen (y0..y1, x0..x1), so that index always stays inside `saved`.
 static void draw_knockout_text(GContext *ctx, const char *text, const FontMetrics *f, int x, int w, int ink_y,
                                GColor color) {
   const int tw = text_width(text, fonts_get_system_font(f->key));
-  GRect box = GRect(x + w / 2 - tw / 2 - 2, ink_y - f->ink_top, tw + 4, f->line_h + 4);
+  const GRect box = GRect(x + w / 2 - tw / 2 - 2, ink_y - f->ink_top, tw + 4, f->line_h + 4);
   graphics_context_set_text_color(ctx, color);
 
+  // Direct access to the screen image. While we hold it, the SDK can't draw,
+  // so it is released again before draw_small().
   GBitmap *fb = graphics_capture_frame_buffer(ctx);
+  // malloc() borrows memory from the heap; it returns NULL if there isn't
+  // enough. Every successful malloc() needs a free() once the memory is no
+  // longer used, or it stays taken until the app exits (a "leak").
   uint8_t *saved = fb ? malloc(box.size.w * box.size.h) : NULL;
   if (!saved) {  // can't knock out: just draw the text over the hands
     if (fb) {
@@ -1077,16 +1187,18 @@ static void draw_knockout_text(GContext *ctx, const char *text, const FontMetric
   }
   const bool bw = gbitmap_get_format(fb) == GBitmapFormat1Bit;
   const uint8_t bg = bw ? 0 : COLOR_BG.argb;
-  const GRect fbb = gbitmap_get_bounds(fb);
-  const int y0 = box.origin.y > 0 ? box.origin.y : 0;
-  const int y1 = box.origin.y + box.size.h < fbb.size.h ? box.origin.y + box.size.h : fbb.size.h;
+  // The rows of the box that are on the screen.
+  const int y0 = imax(box.origin.y, 0);
+  const int y1 = imin(box.origin.y + box.size.h, gbitmap_get_bounds(fb).size.h);  // y1 itself not included
 
   for (int y = y0; y < y1; y++) {
+    // A row's first and last pixel (min_x, max_x): the whole width on
+    // rectangular screens, less on round ones.
     const GBitmapDataRowInfo row = gbitmap_get_data_row_info(fb, y);
-    const int x0 = box.origin.x > row.min_x ? box.origin.x : row.min_x;
-    const int x1 = box.origin.x + box.size.w - 1 < row.max_x ? box.origin.x + box.size.w - 1 : row.max_x;
+    const int x0 = imax(box.origin.x, row.min_x);
+    const int x1 = imin(box.origin.x + box.size.w - 1, row.max_x);
     uint8_t *s = saved + (y - box.origin.y) * box.size.w;  // this row of the box
-    for (int px = x0; px <= x1 && px < fbb.size.w; px++) {
+    for (int px = x0; px <= x1; px++) {
       s[px - box.origin.x] = px_get(row.data, px, bw);
       px_set(row.data, px, bw, bg);
     }
@@ -1095,14 +1207,16 @@ static void draw_knockout_text(GContext *ctx, const char *text, const FontMetric
 
   draw_small(ctx, text, f, x, w, ink_y);
 
+  // Capturing again cannot really fail (it just did); if it did anyway, the
+  // text stays drawn on its cleared box.
   fb = graphics_capture_frame_buffer(ctx);
   if (fb) {
     for (int y = y0; y < y1; y++) {
       const GBitmapDataRowInfo row = gbitmap_get_data_row_info(fb, y);
-      const int x0 = box.origin.x > row.min_x ? box.origin.x : row.min_x;
-      const int x1 = box.origin.x + box.size.w - 1 < row.max_x ? box.origin.x + box.size.w - 1 : row.max_x;
+      const int x0 = imax(box.origin.x, row.min_x);
+      const int x1 = imin(box.origin.x + box.size.w - 1, row.max_x);
       const uint8_t *s = saved + (y - box.origin.y) * box.size.w;
-      for (int px = x0; px <= x1 && px < fbb.size.w; px++) {
+      for (int px = x0; px <= x1; px++) {
         const uint8_t t = px_get(row.data, px, bw);     // text, or background
         const uint8_t h = s[px - box.origin.x];         // hand, or background
         px_set(row.data, px, bw, t == bg ? h : (h == bg ? t : knock(t, h, bw)));
@@ -1110,7 +1224,7 @@ static void draw_knockout_text(GContext *ctx, const char *text, const FontMetric
     }
     graphics_release_frame_buffer(ctx, fb);
   }
-  free(saved);
+  free(saved);  // the matching free() for the malloc() above
 }
 
 // The date and normal time, knocked out of the hands or plain. x and w: the
@@ -1130,9 +1244,17 @@ static void draw_dial_lines(GContext *ctx, const DialLine lines[2], const FontMe
   }
 }
 
+// ---------------------------------------------------------------------------
+// Drawing a frame
+// ---------------------------------------------------------------------------
+// Each redraw paints the whole face, back to front: what is drawn later
+// covers what was drawn before.
+
+// The analog face, in the visible area b: day band, ticks, numerals, date
+// and normal time, hands, center cap.
 static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *lt, Frame f) {
   // Fit the dial into the visible area (it shrinks for a Timeline Quick View).
-  const int size = b.size.w < b.size.h ? b.size.w : b.size.h;
+  const int size = imin(b.size.w, b.size.h);
   const int r = size / 2 - 2;
   const GPoint c = GPoint(b.origin.x + b.size.w / 2, b.origin.y + b.size.h / 2);
   const bool xl = r >= 95;  // Time 2 and Round 2 sized dials
@@ -1217,7 +1339,7 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
     const int off = r * 2 / 5;
 #endif
     if (f.date && off > 0) {
-      strftime(date, sizeof(date), DIAL_DATE_FORMAT, lt);
+      format_time(date, sizeof(date), DIAL_DATE_FORMAT, lt);
       lines[0] = (DialLine) { date, c.y - off - small_ink / 2 };
     }
     if (f.normal_time && off > 0) {
@@ -1229,8 +1351,8 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
     draw_dial_lines(ctx, lines, small, c.x - r, 2 * r, false);  // under the hands
   }
 
-  // Hands. Same fixed-point trick as the day ring: reduce the fraction so the
-  // multiplication cannot overflow 32 bits.
+  // Hands. The minute hand turns once per 10,000 decimal seconds: the same
+  // fixed-point trick as ds_angle, 65,536 / 10,000 reduced to 4096 / 625.
   const int32_t hour_angle = ds_angle(d.ds);                               // ds / 100,000 of a turn
   const int32_t minute_angle = (int32_t)((d.ds % 10000u) * 4096u / 625u);  // (ds % 10,000) / 10,000
   draw_hand(ctx, c, hour_angle, r * 50 / 100, 0, xl ? 8 : 6, COLOR_MAIN);
@@ -1250,11 +1372,8 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
   graphics_fill_circle(ctx, c, xl ? 3 : 2);
 }
 
-// ---------------------------------------------------------------------------
-// Digital layout
-// ---------------------------------------------------------------------------
-
-// full: the whole screen. b: the part not covered by a Timeline Quick View.
+// The digital face. full: the whole screen. b: the part not covered by a
+// Timeline Quick View.
 static void draw_digital(GContext *ctx, GRect full, GRect b, DecimalTime d, const struct tm *lt, Frame f) {
   const bool xl = full.size.w >= 200;
   const FontFamily *fam = font_family();
@@ -1298,7 +1417,7 @@ static void draw_digital(GContext *ctx, GRect full, GRect b, DecimalTime d, cons
 
   if (show_date) {
     char date[24];
-    strftime(date, sizeof(date), "%a %d %b", lt);
+    format_time(date, sizeof(date), "%a %d %b", lt);
     graphics_context_set_text_color(ctx, COLOR_SUB);
     draw_small(ctx, date, small, b.origin.x, b.size.w, y);
     y += small_ink + gap;
@@ -1373,7 +1492,9 @@ static void schedule_next(void) {
     time_t now;
     uint16_t now_ms;
     time_ms(&now, &now_ms);
-    int32_t left = (int32_t)(s_flick_until - now) * 1000 - now_ms;
+    // Milliseconds until it closes: at most FLICK_DURATION_S * 1000, as
+    // flick_active() checked. Negative if it closed since that check.
+    const int32_t left = (int32_t)(s_flick_until - now) * 1000 - now_ms;
     if (left >= 0 && (uint32_t)left + 5 < delay) {
       delay = (uint32_t)left + 5;
     }
@@ -1511,8 +1632,9 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   read_sun_times(iter);
 
   // MESSAGE_KEY_* constants are generated from "messageKeys" in package.json.
-  // `settings` records whether the message held any setting at all.
-  const uint8_t day_band = s_settings.day_band;
+  // `settings` records whether the message held any setting at all:
+  // `settings |= x` makes it true as soon as one read_choice() returns true.
+  const uint8_t day_band = s_settings.day_band;  // to notice a change below
   bool settings = false;
   settings |= read_choice(iter, MESSAGE_KEY_Style, &s_settings.style, STYLE_ANALOG);
   settings |= read_choice(iter, MESSAGE_KEY_HourZero, &s_settings.hour_zero_ten, 1);
