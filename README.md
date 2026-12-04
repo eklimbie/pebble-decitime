@@ -8,9 +8,9 @@ Curious to see it on your watch? Get it from the [Pebble store](https://apps.rep
 
 ## App store description
 
-DeciTime tells the time the way the French Revolution tried to: 10 hours
-a day, 100 minutes an hour, 100 seconds a minute. Midnight is 0:00, noon is
-5:00.
+DeciTime tells the time the way the French Revolution tried to: In Decimal
+Time. 10 hours a day, 100 minutes an hour, 100 seconds a minute. Midnight
+is 0:00, noon is 5:00.
 
 Choose a ten-hour analog dial (round, or square on rectangular watches) or a
 digital display that shows the day's progress around the edge of the screen.
