@@ -8,14 +8,21 @@ the clock (pebble emu-set-time) and saves a screenshot as
     screenshots/<platform>/<face>-<font>.png
 
 and for each Overlap choice one of the analog face with the hands crossing
-the date and the normal time, as
+the date and the normal time, and for each DayBand choice one of the analog
+face on a summer's day, as
 
     screenshots/<platform>/overlap-<value>.png
+    screenshots/<platform>/dayband-<value>.png
 
 Then it writes src/pkjs/previews.js: the example pictures on the settings
 page (the faces in the default font, a crop of the date and time for each
-font, and the middle of the dial for each Overlap choice), so run
-`pebble build` again afterward to include them.
+font, the middle of the dial for each Overlap choice and its top left corner
+for each DayBand choice), so run `pebble build` again afterward to include
+them.
+
+The emulator's Weather plugin has no sunrise or sunset, so this hands it
+its own (PYPKJS_PLUGIN_FIXTURES). That only takes when the emulator starts,
+so any running emulator is stopped first.
 
 Run from the project root, after `pebble build`:
 
@@ -30,6 +37,7 @@ import base64
 import datetime
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -56,7 +64,7 @@ FONTS = {'default': 0, 'gothic': 1, 'roboto': 2}
 
 # The same for every screenshot: everything shown, red accent, hour 0 as "0",
 # the date and normal time showing through the hands.
-COMMON = {'Seconds': 2, 'NormalTime': 2, 'Date': 2, 'Accent': 2, 'HourZero': 0, 'Overlap': 1}
+COMMON = {'Seconds': 2, 'NormalTime': 2, 'Date': 2, 'Accent': 2, 'HourZero': 0, 'Overlap': 1, 'DayBand': 0}
 
 # Wednesday, May 31, 2023, 17:31 on the host's clock: decimal 7:29:86.
 SHOT_TIME = int(datetime.datetime(2023, 5, 31, 17, 31, 0).timestamp())
@@ -65,6 +73,16 @@ SHOT_TIME = int(datetime.datetime(2023, 5, 31, 17, 31, 0).timestamp())
 # 9:54: the hour hand crosses the date and the minute hand the normal time.
 OVERLAPS = [0, 1]
 OVERLAP_TIME = int(datetime.datetime(2023, 5, 31, 22, 55, 0).timestamp())
+
+# The DayBand choices are shown at SHOT_TIME, with Frankfurt's sunrise and
+# sunset that day (05:22 and 21:24, decimal 2:23 and 8:91) as the first
+# weather location: the readings the emulator's Weather plugin serves.
+DAY_BANDS = [0, 1]
+SUN_FIXTURES = {'weather/location': [{'instanceId': 'frankfurt', 'properties': {
+    'name': {'shortText': {'text': 'Frankfurt'}},
+    'sunrise': {'timestamp': {'value': int(datetime.datetime(2023, 5, 31, 5, 22).timestamp())}},
+    'sunset': {'timestamp': {'value': int(datetime.datetime(2023, 5, 31, 21, 24).timestamp())}},
+}}]}
 
 # Text colors on color watches: COLOR_MAIN (time) and COLOR_SUB (date).
 TEXT_COLORS = {(255, 255, 255), (170, 170, 170)}
@@ -119,6 +137,18 @@ def capture(platform, pbw, keys):
         pebble('emu-set-time', *emu, str(OVERLAP_TIME))
         time.sleep(0.5)
         path = out / ('overlap-%d.png' % value)
+        pebble('screenshot', *emu, '--no-open', '--no-correction', str(path))
+        print('  ', path.relative_to(ROOT), flush=True)
+    # The DayBand choices, without the second hand. The clock is set first:
+    # the settings make the face redraw, and with the band on the watch asks
+    # the phone for sunrise and sunset, which arrive (and redraw it) a moment
+    # later.
+    for value in DAY_BANDS:
+        settings = dict(COMMON, **FACES[analog_face_for(platform)], Font=0, Seconds=0, DayBand=value)
+        pebble('emu-set-time', *emu, str(SHOT_TIME))
+        pebble('send-app-message', *emu, '--int', *('%d=%d' % (keys[k], v) for k, v in settings.items()))
+        time.sleep(3)
+        path = out / ('dayband-%d.png' % value)
         pebble('screenshot', *emu, '--no-open', '--no-correction', str(path))
         print('  ', path.relative_to(ROOT), flush=True)
     # Leave the watch face before stopping the emulator: its phone-side JS then
@@ -184,6 +214,17 @@ def dial_middle(size):
     return (cx - half_w, cy - half_h, cx + half_w + 1, cy + half_h + 1)
 
 
+def dial_corner(size):
+    """The box around the top left of an analog screenshot, from the dial's edge
+    to just left of the date and just above the hands: at SHOT_TIME it holds
+    the sunset end of the day band. Same layout as dial_middle()."""
+    w, h = size
+    cx, cy = w // 2, h // 2
+    r = min(w, h) // 2 - 2
+    date_half_w = 26 if r >= 95 else 20  # as in dial_middle()
+    return (cx - r - 2, cy - r - 2, cx - date_half_w - 4, cy - 6)
+
+
 def write_previews(platforms):
     previews = {}
     for platform in platforms:
@@ -200,6 +241,11 @@ def write_previews(platforms):
             if shot.exists():
                 im = Image.open(shot)
                 p['overlap-%d' % value] = png_data_uri(im.crop(dial_middle(im.size)))
+        for value in DAY_BANDS:
+            shot = d / ('dayband-%d.png' % value)
+            if shot.exists():
+                im = Image.open(shot)
+                p['dayband-%d' % value] = png_data_uri(im.crop(dial_corner(im.size)))
         if platform in LARGE:
             shots = {v: d / ('digital-%s.png' % f) for f, v in FONTS.items()}
             shots = {v: shot for v, shot in shots.items() if shot.exists()}
@@ -222,8 +268,9 @@ def write_previews(platforms):
     PREVIEWS_JS.write_text(
         '// Generated by tools/screenshots.py from screenshots/. Do not edit by hand.\n'
         '// Example pictures for the settings page, per watch platform: each face in\n'
-        '// the default font, "font-N" (date and time) for each font, and "overlap-N"\n'
-        '// (the middle of the dial) for each Overlap choice.\n'
+        '// the default font, "font-N" (date and time) for each font, "overlap-N"\n'
+        '// (the middle of the dial) for each Overlap choice, and "dayband-N" (the\n'
+        '// dial\'s top left corner) for each DayBand choice.\n'
         'module.exports = ' + body + ';\n')
     print('wrote %s (%d KB)' % (PREVIEWS_JS.relative_to(ROOT), PREVIEWS_JS.stat().st_size // 1024))
 
@@ -247,6 +294,11 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             pbw = Path(tmp) / 'app.pbw'
             shutil.copy(built[0], pbw)
+            # The sunrise and sunset readings, for the emulators started from here on.
+            fixtures = Path(tmp) / 'plugin-fixtures.json'
+            fixtures.write_text(json.dumps(SUN_FIXTURES))
+            os.environ['PYPKJS_PLUGIN_FIXTURES'] = str(fixtures)
+            pebble('kill')
             for platform in platforms:
                 capture(platform, pbw, keys)
 

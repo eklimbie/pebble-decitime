@@ -40,7 +40,11 @@
             "AccentCustom",
             "Font",
             "Dial",
-            "Overlap"
+            "Overlap",
+            "DayBand",
+            "SunRise",
+            "SunSet",
+            "JsReady"
         ],
         "resources": {
             "media": [
@@ -62,6 +66,13 @@
         },
         "capabilities": [
             "configurable"
+        ],
+        "usesPermissions": [
+            {
+                "name": "Location",
+                "reason": "To show sunrise and sunset on the dial (day band)",
+                "required": false
+            }
         ],
         "manifestVersion": 2,
         "projectType": "native"

@@ -23,8 +23,9 @@
  * style, seconds / normal time / date (never, on wrist flick, always),
  * accent color, whether the digital display shows hour 0 as 0 or 10, the
  * dial shape on rectangular watches, whether the dial's date and normal time
- * show through the hands or are hidden by them, and on Pebble Time 2 and
- * Round 2 the font family for all text.
+ * show through the hands or are hidden by them, a day band along the edge of
+ * the dial from sunrise to sunset, and on Pebble Time 2 and Round 2 the font
+ * family for all text.
  *
  * Platforms: aplite, basalt, chalk, diorite, emery (Time 2), flint (2 Duo),
  * gabbro (Round 2).
@@ -112,6 +113,9 @@
 #define OVERLAP_NONE     0  // the hand covers the text
 #define OVERLAP_KNOCKOUT 1  // the text shows through: its letters are cut out of the hand
 
+#define DAY_BAND_OFF 0
+#define DAY_BAND_ON  1  // the edge of the dial is light from sunrise to sunset
+
 // Pebble Time 2 and Round 2 have the screen space for a choice of fonts (and
 // the LECO 60 font). Other watches keep the default fonts.
 #if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
@@ -127,11 +131,12 @@
 // then ignored instead of being misread. New fields go at the end, so data
 // saved by an older version is a prefix of this struct (see settings_load).
 #define SETTINGS_KEY     1
-#define SETTINGS_VERSION 5
+#define SETTINGS_VERSION 6
 #define SETTINGS_V3_SIZE 8   // version 3 had the first eight fields below
 #define SETTINGS_V4_SIZE 10  // version 4 the first ten
+#define SETTINGS_V5_SIZE 11  // version 5 the first eleven
 
-// Every field is one byte (uint8_t), so the struct is exactly 11 bytes with
+// Every field is one byte (uint8_t), so the struct is exactly 12 bytes with
 // no hidden padding, and can be saved and loaded as a single block of bytes.
 typedef struct {
   uint8_t version;
@@ -147,6 +152,8 @@ typedef struct {
   uint8_t dial;           // DIAL_*
   // Added in version 5:
   uint8_t overlap;        // OVERLAP_*
+  // Added in version 6:
+  uint8_t day_band;       // DAY_BAND_*
 } Settings;
 
 static Settings s_settings;
@@ -164,6 +171,7 @@ static void settings_defaults(Settings *s) {
     .font = FONT_DEFAULT,
     .dial = DIAL_DEFAULT,
     .overlap = OVERLAP_KNOCKOUT,
+    .day_band = DAY_BAND_OFF,
   };
 }
 
@@ -177,10 +185,11 @@ static void settings_load(void) {
   int n = persist_read_data(SETTINGS_KEY, &stored, sizeof(stored));
   if (n == (int)sizeof(stored) && stored.version == SETTINGS_VERSION) {
     s_settings = stored;
-  } else if ((n == SETTINGS_V3_SIZE && stored.version == 3) || (n == SETTINGS_V4_SIZE && stored.version == 4)) {
+  } else if ((n == SETTINGS_V3_SIZE && stored.version == 3) || (n == SETTINGS_V4_SIZE && stored.version == 4) ||
+             (n == SETTINGS_V5_SIZE && stored.version == 5)) {
     // Saved by an older version: keep the settings it had. The ones added
-    // since (font and dial in version 4, overlap in 5) keep their defaults,
-    // as on the settings page, which never saved them either.
+    // since (font and dial in version 4, overlap in 5, day band in 6) keep
+    // their defaults, as on the settings page, which never saved them either.
     memcpy(&s_settings, &stored, n);
     s_settings.version = SETTINGS_VERSION;
   }
@@ -192,6 +201,9 @@ static void settings_load(void) {
   }
   if (s_settings.overlap > OVERLAP_KNOCKOUT) {
     s_settings.overlap = OVERLAP_KNOCKOUT;
+  }
+  if (s_settings.day_band > DAY_BAND_ON) {
+    s_settings.day_band = DAY_BAND_OFF;
   }
 }
 
@@ -275,6 +287,49 @@ static DecimalTime to_decimal(uint32_t ms_of_day) {
   d.m = (int)((d.ds / 100u) % 100u);
   d.s = (int)(d.ds % 100u);
   return d;
+}
+
+// ---------------------------------------------------------------------------
+// Sunrise and sunset (for the day band)
+// ---------------------------------------------------------------------------
+// While the day band is on, the phone sends today's sunrise and sunset for
+// the first location in the Weather section of the Pebble app (see
+// src/pkjs/index.js), as Unix times: seconds since 1970 in UTC. They are
+// saved, so the band shows as soon as the face starts, and stays about right
+// for a day or two without the phone: the sun's times move only a few
+// minutes a day.
+
+#define SUN_KEY 2  // saved under this key, next to the settings
+
+typedef struct {
+  int32_t rise;  // Unix time; 0 until the phone has sent one
+  int32_t set;
+} SunTimes;
+
+static SunTimes s_sun;
+
+static void sun_load(void) {
+  if (persist_read_data(SUN_KEY, &s_sun, sizeof(s_sun)) != (int)sizeof(s_sun)) {
+    s_sun = (SunTimes) { 0, 0 };
+  }
+}
+
+static bool sun_known(void) {
+  return s_sun.rise > 0 && s_sun.set > 0;
+}
+
+// Where Unix time t falls in the day on the watch's clock, in decimal seconds
+// since midnight (0 .. 99,999): where the hour hand points at that moment.
+// The conversion uses the watch's time zone, as the hands do.
+// 86,400 s = 100,000 decimal seconds, and 100,000 / 86,400 reduces to 125 / 108.
+static uint32_t sun_ds(int32_t unix_time) {
+  const time_t t = unix_time;
+  const struct tm *lt = localtime(&t);
+  uint32_t secs = (uint32_t)lt->tm_hour * 3600u + (uint32_t)lt->tm_min * 60u + (uint32_t)lt->tm_sec;
+  if (secs > 86399u) {
+    secs = 86399u;  // tm_sec == 60 (leap second)
+  }
+  return secs * 125u / 108u;
 }
 
 // ---------------------------------------------------------------------------
@@ -623,6 +678,7 @@ typedef struct {
   bool seconds;
   bool normal_time;
   bool date;
+  bool day_band;  // on, and sunrise and sunset known
   GColor accent;
 } Frame;
 
@@ -813,6 +869,131 @@ static int dial_text_offset(int r, GPoint c, const int x2[10], const int y2[10],
 #endif
 
 // ---------------------------------------------------------------------------
+// Day band
+// ---------------------------------------------------------------------------
+// The edge of the dial is light between sunrise and sunset: the part the hour
+// hand sweeps while the sun is up. The ticks on the band turn dark; the
+// numerals, text and hands stay as they are. The colors are from the
+// 64-color palette; black & white watches get a white band with black ticks.
+
+#define COLOR_DAY          PBL_IF_COLOR_ELSE(GColorPastelYellow, GColorWhite)
+#define COLOR_DAY_TICK     PBL_IF_COLOR_ELSE(GColorLightGray, GColorBlack)  // minute ticks on the band
+#define COLOR_DAY_TICK_SUB GColorBlack                                       // every fifth one
+
+// The angle on the dial of decimal seconds since midnight, as the hour hand
+// points then: ds / 100,000 of a turn. 65,536 / 100,000 reduces to
+// 4096 / 6250, which keeps ds * 4096 (at most ~410 million) inside 32 bits.
+static int32_t ds_angle(uint32_t ds) {
+  return (int32_t)(ds * 4096u / 6250u);
+}
+
+// The day on the dial, in decimal seconds: from `rise`, `span` long clockwise.
+typedef struct {
+  bool on;
+  uint32_t rise;
+  uint32_t span;
+} DayBand;
+
+static DayBand day_band(bool on) {
+  DayBand day = { .on = false };
+  if (on) {
+    day.rise = sun_ds(s_sun.rise);
+    // % 100,000: a sunset "before" the sunrise means a day across midnight.
+    day.span = (sun_ds(s_sun.set) + 100000u - day.rise) % 100000u;
+    day.on = day.span > 0;
+  }
+  return day;
+}
+
+// Whether the place on the dial for decimal seconds ds lies on the band.
+static bool on_day_band(const DayBand *day, uint32_t ds) {
+  return day->on && (ds + 100000u - day->rise) % 100000u < day->span;
+}
+
+// An hour mark on the band keeps the accent color, unless the accent is
+// about as light as the band (white or a yellow) and would vanish on it.
+static GColor day_hour_mark(GColor accent) {
+#if defined(PBL_COLOR)
+  return (accent.r == 3 && accent.g == 3) ? GColorBlack : accent;
+#else
+  return GColorBlack;  // the accent is white here
+#endif
+}
+
+#if !defined(PBL_ROUND)
+// The point at `angle` on the square of half-side `half` around c.
+static GPoint square_point(GPoint c, int32_t angle, int half) {
+  return polar(c, angle, square_reach(angle, half));
+}
+
+// Square dial: the band is the part of the square ring between half-sides
+// inner and outer from angle a0 clockwise to a0 + span. It is filled as one
+// polygon: along the outer square, through the corners on the way, and back
+// along the inner one: at most 6 points on each square.
+static void fill_day_square(GContext *ctx, GPoint c, int outer, int inner, int32_t a0, int32_t span) {
+  // The corners clockwise from the top right, at 1/8, 3/8, 5/8 and 7/8 of a turn.
+  static const int8_t CORNER[4][2] = { { 1, -1 }, { 1, 1 }, { -1, 1 }, { -1, -1 } };
+  const int32_t eighth = TRIG_MAX_ANGLE / 8;
+  // The first corner after a0 (4 is corner 0, a turn on) and how far past a0
+  // it is; each next corner is a quarter turn further.
+  const int first = (int)((a0 / eighth + 1) / 2);
+  const int32_t first_at = (2 * first + 1) * eighth - a0;
+  int corners = 0;
+  while (corners < 4 && first_at + corners * (TRIG_MAX_ANGLE / 4) < span) {
+    corners++;
+  }
+  const int32_t a1 = (a0 + span) % TRIG_MAX_ANGLE;
+
+  GPoint points[12];
+  int n = 0;
+  points[n++] = square_point(c, a0, outer);
+  for (int i = 0; i < corners; i++) {
+    const int k = (first + i) % 4;
+    points[n++] = GPoint(c.x + CORNER[k][0] * outer, c.y + CORNER[k][1] * outer);
+  }
+  points[n++] = square_point(c, a1, outer);
+  points[n++] = square_point(c, a1, inner);
+  for (int i = corners - 1; i >= 0; i--) {
+    const int k = (first + i) % 4;
+    points[n++] = GPoint(c.x + CORNER[k][0] * inner, c.y + CORNER[k][1] * inner);
+  }
+  points[n++] = square_point(c, a0, inner);
+
+  // A GPath only points at its points, so it can live on the stack here.
+  GPath path = { .num_points = (uint32_t)n, .points = points, .rotation = 0, .offset = GPointZero };
+  gpath_draw_filled(ctx, &path);
+}
+#endif
+
+// Round dial: the same band as part of a ring. graphics_fill_radial goes
+// clockwise from its start angle to its end angle within one turn, so a band
+// across midnight is filled in two parts.
+static void fill_day_round(GContext *ctx, GPoint c, int outer, int inner, int32_t a0, int32_t span) {
+  const GRect rect = GRect(c.x - outer, c.y - outer, 2 * outer, 2 * outer);
+  const uint16_t thickness = (uint16_t)(outer - inner);
+  const int32_t a1 = a0 + span;
+  graphics_fill_radial(ctx, rect, GOvalScaleModeFitCircle, thickness, a0, a1 < TRIG_MAX_ANGLE ? a1 : TRIG_MAX_ANGLE);
+  if (a1 > TRIG_MAX_ANGLE) {
+    graphics_fill_radial(ctx, rect, GOvalScaleModeFitCircle, thickness, 0, a1 - TRIG_MAX_ANGLE);
+  }
+}
+
+// The band, from `outer` (the dial's edge) in to `inner`, both measured from
+// the dial center c.
+static void fill_day_band(GContext *ctx, const DayBand *day, GPoint c, int outer, int inner) {
+  const int32_t a0 = ds_angle(day->rise);
+  const int32_t span = ds_angle(day->span);
+  graphics_context_set_fill_color(ctx, COLOR_DAY);
+#if !defined(PBL_ROUND)
+  if (s_settings.dial == DIAL_SQUARE) {
+    fill_day_square(ctx, c, outer, inner, a0, span);
+    return;
+  }
+#endif
+  fill_day_round(ctx, c, outer, inner, a0, span);
+}
+
+// ---------------------------------------------------------------------------
 // Hands crossing the date and normal time
 // ---------------------------------------------------------------------------
 // The hands sweep over the date (above the center) and the normal time
@@ -961,17 +1142,29 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
   // keep their round-dial lengths.
   const int hour_len = r / 9;
   const uint8_t hour_w = xl ? 4 : 3;
+
+  // The day band goes under the ticks, from the dial's edge (2 px past the
+  // ticks) inward over the minute ticks and all but the inner 3 px of the
+  // hour marks.
+  const DayBand day = day_band(f.day_band);
+  if (day.on) {
+    fill_day_band(ctx, &day, c, r + 2, mark_outer(0, r, hour_w) - hour_len + 3);
+  }
+
   for (int i = 0; i < 100; i++) {
     int32_t a = (int32_t)i * TRIG_MAX_ANGLE / 100;
+    // Tick i is where the hour hand points i hundredths into the day, at
+    // i * 1000 decimal seconds: on the band if the sun is up then.
+    const bool on_band = on_day_band(&day, (uint32_t)i * 1000u);
     int len;
     uint8_t width;
     GColor color;
     if (i % 10 == 0) {
-      len = hour_len; width = hour_w; color = f.accent;
+      len = hour_len; width = hour_w; color = on_band ? day_hour_mark(f.accent) : f.accent;
     } else if (i % 5 == 0) {
-      len = r / 16; width = xl ? 2 : 1; color = COLOR_SUB;
+      len = r / 16; width = xl ? 2 : 1; color = on_band ? COLOR_DAY_TICK_SUB : COLOR_SUB;
     } else {
-      len = xl ? 4 : 2; width = 1; color = COLOR_TICK;
+      len = xl ? 4 : 2; width = 1; color = on_band ? COLOR_DAY_TICK : COLOR_TICK;
     }
     graphics_context_set_stroke_color(ctx, color);
     graphics_context_set_stroke_width(ctx, width);
@@ -1038,7 +1231,7 @@ static void draw_analog(GContext *ctx, GRect b, DecimalTime d, const struct tm *
 
   // Hands. Same fixed-point trick as the day ring: reduce the fraction so the
   // multiplication cannot overflow 32 bits.
-  const int32_t hour_angle = (int32_t)(d.ds * 4096u / 6250u);              // ds / 100,000 of a turn
+  const int32_t hour_angle = ds_angle(d.ds);                               // ds / 100,000 of a turn
   const int32_t minute_angle = (int32_t)((d.ds % 10000u) * 4096u / 625u);  // (ds % 10,000) / 10,000
   draw_hand(ctx, c, hour_angle, r * 50 / 100, 0, xl ? 8 : 6, COLOR_MAIN);
   draw_hand(ctx, c, minute_angle, r - hour_len - 2, 0, xl ? 5 : 4, COLOR_MAIN);
@@ -1142,6 +1335,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
     .seconds = is_visible(s_settings.seconds),
     .normal_time = is_visible(s_settings.normal_time),
     .date = is_visible(s_settings.date),
+    .day_band = s_settings.day_band == DAY_BAND_ON && sun_known(),
     .accent = accent_color(),
   };
 
@@ -1236,11 +1430,13 @@ static void unobstructed_change(AnimationProgress progress, void *context) {
 #endif
 
 // ---------------------------------------------------------------------------
-// Settings from the phone (Clay config page)
+// Messages from the phone: settings (Clay config page), sunrise and sunset
 // ---------------------------------------------------------------------------
 // When you press Save on the settings page, the phone sends one message with
-// every setting. Each value arrives as a Tuple: a key, a type tag, a length
-// in bytes and the value itself.
+// every setting. While the day band is on, it also sends sunrise and sunset
+// (src/pkjs/index.js), and when its JavaScript starts it says so (JsReady).
+// Each value arrives as a Tuple: a key, a type tag, a length in bytes and the
+// value itself.
 //
 // Treat this as untrusted input: any phone-side code that addresses this
 // app's UUID can send messages, not just our own settings page. So every
@@ -1269,25 +1465,65 @@ static bool tuple_int(const Tuple *t, int32_t *out) {
 }
 
 // Copy a setting into *dst only if it is present, an integer, and 0..max.
-static void read_choice(DictionaryIterator *iter, uint32_t key, uint8_t *dst, int32_t max) {
+// Returns whether it did.
+static bool read_choice(DictionaryIterator *iter, uint32_t key, uint8_t *dst, int32_t max) {
   Tuple *t = dict_find(iter, key);  // NULL if the message has no such key
   int32_t v;
   if (t && tuple_int(t, &v) && v >= 0 && v <= max) {
     *dst = (uint8_t)v;
+    return true;
+  }
+  return false;
+}
+
+// Tell the phone whether the day band is on: src/pkjs/index.js then fetches
+// sunrise and sunset, or stops. Sent when the phone's JavaScript says it has
+// started (JsReady; a message from the watch before then can be lost) and
+// when the setting changes.
+static void send_day_band(void) {
+  DictionaryIterator *out;
+  if (app_message_outbox_begin(&out) == APP_MSG_OK) {
+    dict_write_uint8(out, MESSAGE_KEY_DayBand, s_settings.day_band);
+    app_message_outbox_send();
+  }
+}
+
+// Sunrise and sunset: Unix times, both after 1970. Saved only when they
+// change, to spare the flash.
+static void read_sun_times(DictionaryIterator *iter) {
+  Tuple *rise = dict_find(iter, MESSAGE_KEY_SunRise);
+  Tuple *set = dict_find(iter, MESSAGE_KEY_SunSet);
+  int32_t rise_t, set_t;
+  if (!rise || !set || !tuple_int(rise, &rise_t) || !tuple_int(set, &set_t) || rise_t <= 0 || set_t <= 0) {
+    return;
+  }
+  if (rise_t != s_sun.rise || set_t != s_sun.set) {
+    s_sun = (SunTimes) { rise_t, set_t };
+    persist_write_data(SUN_KEY, &s_sun, sizeof(s_sun));
+    layer_mark_dirty(s_canvas);
   }
 }
 
 static void inbox_received(DictionaryIterator *iter, void *context) {
+  if (dict_find(iter, MESSAGE_KEY_JsReady)) {
+    send_day_band();
+  }
+  read_sun_times(iter);
+
   // MESSAGE_KEY_* constants are generated from "messageKeys" in package.json.
-  read_choice(iter, MESSAGE_KEY_Style, &s_settings.style, STYLE_ANALOG);
-  read_choice(iter, MESSAGE_KEY_HourZero, &s_settings.hour_zero_ten, 1);
-  read_choice(iter, MESSAGE_KEY_Seconds, &s_settings.seconds, SHOW_ALWAYS);
-  read_choice(iter, MESSAGE_KEY_NormalTime, &s_settings.normal_time, SHOW_ALWAYS);
-  read_choice(iter, MESSAGE_KEY_Date, &s_settings.date, SHOW_ALWAYS);
-  read_choice(iter, MESSAGE_KEY_Accent, &s_settings.accent, ACCENT_CUSTOM);
-  read_choice(iter, MESSAGE_KEY_Font, &s_settings.font, FONT_COUNT - 1);
-  read_choice(iter, MESSAGE_KEY_Dial, &s_settings.dial, DIAL_SQUARE);
-  read_choice(iter, MESSAGE_KEY_Overlap, &s_settings.overlap, OVERLAP_KNOCKOUT);
+  // `settings` records whether the message held any setting at all.
+  const uint8_t day_band = s_settings.day_band;
+  bool settings = false;
+  settings |= read_choice(iter, MESSAGE_KEY_Style, &s_settings.style, STYLE_ANALOG);
+  settings |= read_choice(iter, MESSAGE_KEY_HourZero, &s_settings.hour_zero_ten, 1);
+  settings |= read_choice(iter, MESSAGE_KEY_Seconds, &s_settings.seconds, SHOW_ALWAYS);
+  settings |= read_choice(iter, MESSAGE_KEY_NormalTime, &s_settings.normal_time, SHOW_ALWAYS);
+  settings |= read_choice(iter, MESSAGE_KEY_Date, &s_settings.date, SHOW_ALWAYS);
+  settings |= read_choice(iter, MESSAGE_KEY_Accent, &s_settings.accent, ACCENT_CUSTOM);
+  settings |= read_choice(iter, MESSAGE_KEY_Font, &s_settings.font, FONT_COUNT - 1);
+  settings |= read_choice(iter, MESSAGE_KEY_Dial, &s_settings.dial, DIAL_SQUARE);
+  settings |= read_choice(iter, MESSAGE_KEY_Overlap, &s_settings.overlap, OVERLAP_KNOCKOUT);
+  settings |= read_choice(iter, MESSAGE_KEY_DayBand, &s_settings.day_band, DAY_BAND_ON);
 
   // The color picker sends 0xRRGGBB. GColorFromHEX keeps only the bits the
   // 64-color palette can show, so any number gives a valid, opaque color.
@@ -1295,9 +1531,16 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   int32_t hex;
   if (t && tuple_int(t, &hex)) {
     s_settings.accent_custom = GColorFromHEX(hex).argb;
+    settings = true;
   }
 
+  if (!settings) {
+    return;  // only JsReady or sunrise and sunset
+  }
   settings_save();
+  if (s_settings.day_band != day_band) {
+    send_day_band();
+  }
   update_tap_subscription();
   layer_mark_dirty(s_canvas);
   schedule_next();  // the redraw rate depends on the seconds setting
@@ -1328,6 +1571,7 @@ static void init(void) {
   setlocale(LC_TIME, "");
 
   settings_load();
+  sun_load();
 
   s_window = window_create();
   // The window paints this color behind its layers on every redraw.
@@ -1341,8 +1585,9 @@ static void init(void) {
   window_stack_push(s_window, true);
 
   // Register the handler before opening, so no message can arrive unhandled.
-  // Buffer sizes in bytes: a full settings message (10 integers) is about
-  // 110 bytes, and the watch never sends anything, so the outbox can stay tiny.
+  // Buffer sizes in bytes: a full settings message (11 integers) is about
+  // 120 bytes, and the watch only ever sends the day band setting (one small
+  // integer), so the outbox can stay tiny.
   app_message_register_inbox_received(inbox_received);
   app_message_open(256, 64);
 

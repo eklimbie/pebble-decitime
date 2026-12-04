@@ -1,5 +1,6 @@
 // Phone side: Clay builds the settings page (gear icon in the Pebble app)
-// from config.js and sends the chosen values to the watch.
+// from config.js and sends the chosen values to the watch. While the day band
+// is on, this also sends the watch sunrise and sunset (see below).
 var Clay = require('@rebble/clay');
 var clayConfig = require('./config');
 var customClay = require('./custom-clay');
@@ -150,11 +151,113 @@ function sendSettings(settings) {
   attempt(1);
 }
 
+// ---------------------------------------------------------------------------
+// Sunrise and sunset for the day band
+// ---------------------------------------------------------------------------
+// The times come from the Pebble app's built-in Weather plugin: its
+// weather/location source has today's sunrise and sunset for each location in
+// the Weather section of the Pebble app, in the user's order, and the band
+// uses the first. Both are timestamps: { timestamp: { value: <Unix seconds> } }.
+// Reading them needs the Location permission (package.json), so the
+// subscription only runs while the band is on.
+//
+// The watch says whether the band is on: a DayBand message in answer to
+// JsReady, which this sends when it starts, and whenever the setting
+// changes. What it said last is kept in localStorage, so the times start
+// coming at once, before the watch has answered.
+var DAY_BAND_KEY = 'day-band';
+
+var sunSubscription = null;
+var sentSun = null;  // "rise/set" the watch has acknowledged, so nothing is sent twice
+
+function loadDayBand() {
+  try {
+    return localStorage.getItem(DAY_BAND_KEY) === '1';
+  } catch (err) {
+    return false;
+  }
+}
+
+// { SunRise, SunSet } of the first location in a weather/location update, or
+// null if it lacks either (a missing property means the plugin can't serve it
+// right now, and in polar day or night there is no sunrise or sunset at all).
+function sunFrom(update) {
+  var here = update && update.instances && update.instances[0];
+  var p = (here && here.properties) || {};
+  var rise = p.sunrise && p.sunrise.timestamp && p.sunrise.timestamp.value;
+  var set = p.sunset && p.sunset.timestamp && p.sunset.timestamp.value;
+  if (typeof rise !== 'number' || typeof set !== 'number') {
+    return null;
+  }
+  return { SunRise: Math.round(rise), SunSet: Math.round(set) };
+}
+
+// A failed send is not retried here: the plugin sends again when the times
+// change, and the watch keeps the last ones it got meanwhile.
+function sendSun(sun) {
+  var key = sun.SunRise + '/' + sun.SunSet;
+  if (key === sentSun) {
+    return;
+  }
+  Pebble.sendAppMessage(sun, function () {
+    sentSun = key;
+  }, function (err) {
+    console.log('Decimal Time: sending sunrise and sunset failed: ' + JSON.stringify(err));
+  });
+}
+
+function setDayBand(on) {
+  try {
+    localStorage.setItem(DAY_BAND_KEY, on ? '1' : '0');
+  } catch (err) {
+    // Only the next start is affected: it waits for the watch to say again.
+  }
+  if (on && !sunSubscription) {
+    if (typeof Pebble.subscribeToSource !== 'function') {
+      console.log('Decimal Time: this Pebble app has no plugins, so no sunrise and sunset for the day band');
+      return;
+    }
+    sunSubscription = Pebble.subscribeToSource({
+      category: 'weather',
+      item: 'location',
+      properties: ['sunrise', 'sunset'],
+      onData: function (update) {
+        var sun = sunFrom(update);
+        if (sun) {
+          sendSun(sun);
+        }
+      },
+      // An error doesn't end the subscription: the next update may succeed.
+      onError: function (err) {
+        console.log('Decimal Time: no sunrise and sunset: ' + (err && err.code) + ' ' + (err && err.message));
+      }
+    });
+  } else if (!on && sunSubscription) {
+    sunSubscription.unsubscribe();
+    sunSubscription = null;
+    sentSun = null;
+  }
+}
+
+Pebble.addEventListener('appmessage', function (e) {
+  var payload = (e && e.payload) || {};
+  if (typeof payload.DayBand !== 'undefined') {
+    setDayBand(Number(payload.DayBand) === 1);
+  }
+});
+
 Pebble.addEventListener('ready', function () {
   var unsent = loadUnsent();
   if (unsent) {
     sendSettings(unsent);
   }
+  setDayBand(loadDayBand());
+  // Ask the watch whether the band is on (it answers with DayBand). A watch
+  // face's messages to the phone are lost until this JavaScript runs, so the
+  // asking has to start here.
+  Pebble.sendAppMessage({ JsReady: 1 }, function () {}, function (err) {
+    console.log('Decimal Time: could not ask the watch about the day band: ' + JSON.stringify(err));
+  });
 });
 
 Pebble.addEventListener('webviewclosed', function (e) {
